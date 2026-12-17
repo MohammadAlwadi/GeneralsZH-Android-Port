@@ -54,6 +54,7 @@
 #include "GameLogic/GameLogic.h"
 
 #include "Common/GlobalData.h"			// for camera pitch angle only
+#include "GameLogic/GXSinglePlayerCheat.h"
 
 LookAtTranslator *TheLookAtTranslator = nullptr;
 
@@ -643,7 +644,7 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 #if defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE) && RTS_ZEROHOUR
 		case GameMessage::MSG_CHEAT_DESHROUD:
 		{
-			if (!TheGameLogic->isInMultiplayerGame())
+			if (!TheGameLogic->isInMultiplayerGame() && !GXSinglePlayerCheat::liveDiplomacyRunning())
 			{
 				ThePartitionManager->revealMapForPlayerPermanently( ThePlayerList->getLocalPlayer()->getPlayerIndex() );
 			}

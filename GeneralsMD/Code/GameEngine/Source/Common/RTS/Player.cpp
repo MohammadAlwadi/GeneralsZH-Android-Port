@@ -91,6 +91,7 @@
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Weapon.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/AutoDepositUpdate.h"
 #include "GameLogic/Module/StealthUpdate.h"
@@ -1187,6 +1188,149 @@ void Player::gxDiplomacyChanged(Player *preferredEnemy)
 {
 	if (m_ai)
 		m_ai->gxDiplomacyChanged(preferredEnemy);
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @bugfix Android port 16/12/2026 An alliance made in the middle of a fight (cheat menu
+// diplomacy, live diplomacy) changed the players' relationship but not their units' orders: a unit
+// already shooting at the new ally went on until its target was dead, and a computer attack wave
+// that had reached the new ally's base stood there idle -- it had been sent to that spot and was
+// never sent anywhere else. Here every mobile unit of either side that targets the other, or a
+// computer unit idle inside the other's base, is re-ordered: a computer unit that can fight
+// attack-moves to its player's current enemy's base, anything else simply stops. Buildings, dozers,
+// workers and harvesters are left alone.
+namespace
+{
+	struct GXBounds
+	{
+		Bool any;
+		Real loX, loY, hiX, hiY;
+	};
+
+	/// The area covered by each side's structures, widened by a margin.
+	void gxStructureBounds(GXBounds bounds[MAX_PLAYER_COUNT])
+	{
+		for (Int i = 0; i < MAX_PLAYER_COUNT; ++i)
+			bounds[i].any = FALSE;
+		for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+		{
+			if (obj->isEffectivelyDead() || !obj->isStructure())
+				continue;
+			const Player *owner = obj->getControllingPlayer();
+			const Int i = owner != nullptr ? owner->getPlayerIndex() : -1;
+			if (i < 0 || i >= MAX_PLAYER_COUNT)
+				continue;
+			const Coord3D *pos = obj->getPosition();
+			GXBounds &b = bounds[i];
+			if (!b.any)
+			{
+				b.any = TRUE;
+				b.loX = b.hiX = pos->x;
+				b.loY = b.hiY = pos->y;
+			}
+			else
+			{
+				b.loX = min(b.loX, pos->x);
+				b.hiX = max(b.hiX, pos->x);
+				b.loY = min(b.loY, pos->y);
+				b.hiY = max(b.hiY, pos->y);
+			}
+		}
+		const Real margin = 250.0f;
+		for (Int i = 0; i < MAX_PLAYER_COUNT; ++i)
+		{
+			bounds[i].loX -= margin;
+			bounds[i].loY -= margin;
+			bounds[i].hiX += margin;
+			bounds[i].hiY += margin;
+		}
+	}
+
+	Bool gxInside(const GXBounds &b, const Coord3D *pos)
+	{
+		return b.any && pos->x >= b.loX && pos->x <= b.hiX && pos->y >= b.loY && pos->y <= b.hiY;
+	}
+
+	/// Where to send a unit to fight `enemy`: its command center, else any of its structures.
+	Bool gxBaseOf(const Player *enemy, Coord3D *out)
+	{
+		const Object *fallback = nullptr;
+		for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+		{
+			if (obj->isEffectivelyDead() || obj->getControllingPlayer() != enemy || !obj->isStructure())
+				continue;
+			if (obj->isKindOf(KINDOF_COMMANDCENTER))
+			{
+				*out = *obj->getPosition();
+				return TRUE;
+			}
+			if (fallback == nullptr)
+				fallback = obj;
+		}
+		if (fallback != nullptr)
+		{
+			*out = *fallback->getPosition();
+			return TRUE;
+		}
+		return FALSE;
+	}
+}
+
+void Player::gxReleaseAllianceTargets(Player *a, Player *b)
+{
+	if (a == nullptr || b == nullptr || a == b || TheGameLogic == nullptr)
+		return;
+
+	GXBounds bounds[MAX_PLAYER_COUNT];
+	gxStructureBounds(bounds);
+
+	// The base each computer side should march on now, worked out once per side.
+	Bool targetKnown[2] = { FALSE, FALSE };
+	Bool hasTarget[2] = { FALSE, FALSE };
+	Coord3D target[2];
+
+	for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject())
+	{
+		Player *owner = obj->getControllingPlayer();
+		if (owner != a && owner != b)
+			continue;
+		if (obj->isEffectivelyDead() || obj->isStructure() || obj->isKindOf(KINDOF_PROJECTILE)
+			|| obj->isKindOf(KINDOF_DOZER) || obj->isKindOf(KINDOF_HARVESTER) || !obj->isMobile())
+			continue;
+		AIUpdateInterface *ai = obj->getAIUpdateInterface();
+		if (ai == nullptr)
+			continue;
+
+		Player *other = (owner == a) ? b : a;
+		const Object *victim = ai->getCurrentVictim();
+		const Object *goal = ai->getGoalObject();
+		const Bool targetsAlly = (victim != nullptr && victim->getControllingPlayer() == other)
+			|| (goal != nullptr && goal->getControllingPlayer() == other);
+		const Bool computer = owner->getPlayerType() == PLAYER_COMPUTER;
+		const Bool idleInAllyBase = computer && ai->isIdle()
+			&& gxInside(bounds[other->getPlayerIndex()], obj->getPosition());
+		if (!targetsAlly && !idleInAllyBase)
+			continue;
+
+		const Int side = (owner == a) ? 0 : 1;
+		if (computer && obj->isAbleToAttack())
+		{
+			if (!targetKnown[side])
+			{
+				targetKnown[side] = TRUE;
+				Player *enemy = owner->getCurrentEnemy();
+				hasTarget[side] = enemy != nullptr && enemy != other
+					&& owner->getRelationship(enemy->getDefaultTeam()) == ENEMIES
+					&& gxBaseOf(enemy, &target[side]);
+			}
+			if (hasTarget[side])
+			{
+				ai->aiAttackMoveToPosition(&target[side], NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+				continue;
+			}
+		}
+		ai->aiIdle(CMD_FROM_AI);
+	}
 }
 
 //-------------------------------------------------------------------------------------------------

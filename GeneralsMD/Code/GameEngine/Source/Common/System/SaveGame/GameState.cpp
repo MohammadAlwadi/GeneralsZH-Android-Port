@@ -59,6 +59,7 @@
 #include "GameClient/TerrainVisual.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/GhostObject.h"
+#include "GameLogic/GXSinglePlayerCheat.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/SidesList.h"
@@ -320,6 +321,48 @@ GameState::~GameState()
 }
 
 // ------------------------------------------------------------------------------------------------
+// Mohammad Alwadi 17/12/2026 Diplomacy in save games: the whole diplomacy state
+// (GXSinglePlayerCheat::DiplomacyState -- relationship meters, live/free mode, last side standing,
+// pending offers and requests, help under way, betrayals) is saved in its own block,
+// "CHUNK_GXDiplomacy", the last one in the file, so it loads after the map block has started the
+// match (startNewGame resets the diplomacy). The relationships themselves are saved by the
+// players and teams, as always. A save without this block (an older one) loads with diplomacy
+// reset; another build skips the block as unknown. The frames stored are logic frames, which the
+// save restores too.
+// ------------------------------------------------------------------------------------------------
+namespace
+{
+class GXDiplomacySnapshot : public Snapshot
+{
+protected:
+	virtual void crc( Xfer *xfer ) override { (void)xfer; }
+
+	virtual void xfer( Xfer *xfer ) override
+	{
+		const XferVersion currentVersion = 1;
+		XferVersion version = currentVersion;
+		xfer->xferVersion( &version, currentVersion );
+
+		GXSinglePlayerCheat::DiplomacyState &state = GXSinglePlayerCheat::diplomacyState();
+		Int size = (Int)sizeof( GXSinglePlayerCheat::DiplomacyState );
+		xfer->xferInt( &size );
+		if ( xfer->getXferMode() == XFER_LOAD && size != (Int)sizeof( GXSinglePlayerCheat::DiplomacyState ) )
+		{
+			// Saved by a build whose diplomacy state had another layout: start the diplomacy over.
+			xfer->skip( size );
+			GXSinglePlayerCheat::resetDiplomacyState();
+			return;
+		}
+		xfer->xferUser( &state, size );
+	}
+
+	virtual void loadPostProcess() override {}
+};
+
+GXDiplomacySnapshot s_gxDiplomacySnapshot;
+}
+
+// ------------------------------------------------------------------------------------------------
 /** Init the game state subsystem */
 // ------------------------------------------------------------------------------------------------
 void GameState::init()
@@ -343,6 +386,7 @@ void GameState::init()
 	addSnapshotBlock( "CHUNK_ParticleSystem",					TheParticleSystemManager,	SNAPSHOT_SAVELOAD );
 	addSnapshotBlock( "CHUNK_TerrainVisual",					TheTerrainVisual,					SNAPSHOT_SAVELOAD );
 	addSnapshotBlock( "CHUNK_GhostObject",						TheGhostObjectManager,		SNAPSHOT_SAVELOAD );
+	addSnapshotBlock( "CHUNK_GXDiplomacy",						&s_gxDiplomacySnapshot,		SNAPSHOT_SAVELOAD );
 
 	// add all the snapshot objects to our list of data blocks for deep CRCs of logic
 	addSnapshotBlock( "CHUNK_TeamFactory",						TheTeamFactory,						SNAPSHOT_DEEPCRC_LOGICONLY );

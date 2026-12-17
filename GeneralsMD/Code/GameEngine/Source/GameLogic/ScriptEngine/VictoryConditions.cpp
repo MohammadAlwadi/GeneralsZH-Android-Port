@@ -51,6 +51,11 @@
 #include "GameLogic/ScriptActions.h"
 #include "GameLogic/VictoryConditions.h"
 #include "GameLogic/GXSinglePlayerCheat.h"
+#include "GameLogic/LogicRandomValue.h"
+#include "GameLogic/Object.h"
+#include "Common/ThingTemplate.h"
+#include <cstring>
+#include <vector>
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/NetworkDefs.h"
 
@@ -156,7 +161,7 @@ Bool VictoryConditions::multipleAlliancesExist()
 
 	// GeneralsX @feature Android port 09/12/2026 "Last side standing" (cheat menu, diplomacy): the
 	// match goes on while more than one side is undefeated, allies or not.
-	if (GXSinglePlayerCheat::diplomacyState().lastManStanding)
+	if (GXSinglePlayerCheat::lastSideStandingRule())
 	{
 		Int undefeated = 0;
 		for (Int i = 0; i < MAX_PLAYER_COUNT; ++i)
@@ -192,8 +197,275 @@ Bool VictoryConditions::multipleAlliancesExist()
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @feature Android port 17/12/2026 Live diplomacy (cheat menu, diplomacy section), driven
+// by a relationship meter: each computer player's opinion of the human, 0-100
+// (GXSinglePlayerCheat::opinionOf). The human moves it: gifts of money raise it (GIFT), destroying
+// the computer player's units and buildings lowers it, destroying its enemies' raises it
+// (Object::scoreTheKill). Every LIVE_CHECK_SECONDS, once LIVE_START_SECONDS have passed:
+//   - the meters drift one point towards 50;
+//   - a computer ally whose opinion fell under OPINION_BREAK ends the alliance;
+//   - else the computer enemy with the best opinion over OPINION_OFFER offers an alliance, answered
+//     from the overlay within OFFER_SECONDS (RESPOND_OFFER).
+// New alliances are safe for GRACE_SECONDS. No strength comparison and no computer-vs-computer
+// politics: those change only when the human pays for them (BRIBE_WAR). All of it is logic, so a
+// replay repeats it. Single-human skirmish games only.
+enum
+{
+	LIVE_CHECK_SECONDS = 40,
+	LIVE_START_SECONDS = 300,	// the computer builds faster than a player: give the player five minutes
+	OFFER_SECONDS = 30,
+	OFFER_COOLDOWN_SECONDS = 180,
+	BETRAYER_OFFER_COOLDOWN_SECONDS = 600,	// a side that ended the alliance does not come back offering soon
+	GRACE_SECONDS = 180
+};
+
+static Relationship gxRelation(const Player *a, const Player *b)
+{
+	return a->getRelationship(b->getDefaultTeam());
+}
+
+static Bool gxIsComputer(const Player *p)
+{
+	return p->getPlayerType() == PLAYER_COMPUTER;
+}
+
+static Bool gxGracePassed(const Player *a, const Player *b, UnsignedInt frame)
+{
+	const UnsignedInt since = GXSinglePlayerCheat::diplomacyState().allianceFrame[a->getPlayerIndex()][b->getPlayerIndex()];
+	return frame >= since + GRACE_SECONDS * LOGICFRAMES_PER_SECOND;
+}
+
+static void gxAnnounce(Player *a, const WideChar *middle, Player *b, const WideChar *end)
+{
+	if (TheInGameUI == nullptr)
+		return;
+	UnicodeString text(L"Diplomacy: ");
+	text.concat(a->getPlayerDisplayName());
+	text.concat(middle);
+	if (b != nullptr)
+		text.concat(b->getPlayerDisplayName());
+	text.concat(end);
+	TheInGameUI->messageNoFormat(text);
+}
+
+/// Set a and b to r both ways, then let every computer player re-pick its target; two sides made
+/// enemies turn on each other, and units still fighting a new ally get new orders.
+static void gxSetRelation(Player *a, Player *b, Relationship r)
+{
+	GXSinglePlayerCheat::setSidesRelationship(a, b, r);
+	for (Int n = 0; n < ThePlayerList->getPlayerCount(); ++n)
+	{
+		Player *player = ThePlayerList->getNthPlayer(n);
+		if (player == nullptr)
+			continue;
+		Player *preferred = nullptr;
+		if (r == ENEMIES)
+			preferred = player == a ? b : player == b ? a : nullptr;
+		player->gxDiplomacyChanged(preferred);
+	}
+	if (r == ALLIES)
+		Player::gxReleaseAllianceTargets(a, b);
+}
+
+/// The human player, found by type (never the local player: the logic must run the same in a replay).
+static Player *gxFindHuman()
+{
+	for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+	{
+		Player *player = ThePlayerList->getNthPlayer(i);
+		if (GXSinglePlayerCheat::isDiplomacySide(player) && player->getPlayerType() == PLAYER_HUMAN)
+			return player;
+	}
+	return nullptr;
+}
+
+static void gxUpdateLiveDiplomacy()
+{
+	GXSinglePlayerCheat::DiplomacyState &state = GXSinglePlayerCheat::diplomacyState();
+	if (!state.liveDiplomacy || TheGameLogic == nullptr || !TheGameLogic->isInGame()
+		|| !TheGameLogic->isInSkirmishGame() || !GXSinglePlayerCheat::allowedInLogic())
+		return;
+
+	const UnsignedInt frame = TheGameLogic->getFrame();
+
+	// An offer not answered in time is withdrawn.
+	if (state.offerFrom != 0 && frame >= state.offerExpireFrame)
+	{
+		const Int from = state.offerFrom - 1;
+		state.offerFrom = 0;
+		if (from >= 0 && from < MAX_PLAYER_COUNT)
+		{
+			state.offerCooldown[from] = frame + OFFER_COOLDOWN_SECONDS * LOGICFRAMES_PER_SECOND;
+			Player *offering = ThePlayerList->getNthPlayer(from);
+			if (offering != nullptr)
+				gxAnnounce(offering, L" withdrew the offer of alliance", nullptr, L"");
+		}
+	}
+
+	// A request not answered in time counts as turned down.
+	if (state.requestKind != GXSinglePlayerCheat::REQUEST_NONE && frame >= state.requestExpireFrame)
+	{
+		Player *asker = ThePlayerList->getNthPlayer(state.requestFrom);
+		Player *human = gxFindHuman();
+		if (asker != nullptr && human != nullptr)
+		{
+			GXSinglePlayerCheat::changeOpinion(asker, human, -GXSinglePlayerCheat::requestRefusalCost(state.requestKind));
+			gxAnnounce(asker, L" got no answer to its request", nullptr, L"");
+		}
+		state.requestKind = GXSinglePlayerCheat::REQUEST_NONE;
+	}
+
+	// Help promised and not delivered in time.
+	if (state.helpFrom != 0 && frame >= state.helpDeadline)
+	{
+		Player *asker = ThePlayerList->getNthPlayer(state.helpFrom - 1);
+		Player *human = gxFindHuman();
+		state.helpFrom = 0;
+		if (asker != nullptr && human != nullptr)
+		{
+			GXSinglePlayerCheat::changeOpinion(asker, human, -(Int)GXSinglePlayerCheat::OPINION_HELP_FAILED);
+			gxAnnounce(asker, L": the help you promised never came", nullptr, L"");
+		}
+	}
+
+	if (frame < state.nextLiveCheckFrame)
+		return;
+	state.nextLiveCheckFrame = frame + LIVE_CHECK_SECONDS * LOGICFRAMES_PER_SECOND;
+	if (frame < (UnsignedInt)(LIVE_START_SECONDS * LOGICFRAMES_PER_SECOND))
+		return;
+
+	std::vector<Player *> computers;
+	Player *human = nullptr;
+	for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+	{
+		Player *player = ThePlayerList->getNthPlayer(i);
+		if (!GXSinglePlayerCheat::isDiplomacySide(player))
+			continue;
+		if (gxIsComputer(player))
+			computers.push_back(player);
+		else if (player->getPlayerType() == PLAYER_HUMAN && human == nullptr)
+			human = player;
+	}
+	if (human == nullptr || computers.empty())
+		return;
+
+	// The meters drift slowly back towards 50: friendship and grudges both need keeping up.
+	for (size_t i = 0; i < computers.size(); ++i)
+	{
+		const Int value = GXSinglePlayerCheat::opinionOf(computers[i], human);
+		if (value > 50)
+			GXSinglePlayerCheat::changeOpinion(computers[i], human, -1);
+		else if (value < 50)
+			GXSinglePlayerCheat::changeOpinion(computers[i], human, 1);
+	}
+
+	// An ally that has come to think too little of the human ends the alliance.
+	for (size_t i = 0; i < computers.size(); ++i)
+	{
+		Player *ally = computers[i];
+		if (gxRelation(ally, human) != ALLIES || !gxGracePassed(ally, human, frame)
+			|| GXSinglePlayerCheat::opinionOf(ally, human) >= GXSinglePlayerCheat::OPINION_BREAK)
+			continue;
+		gxSetRelation(ally, human, ENEMIES);
+		state.offerCooldown[ally->getPlayerIndex()] = frame + BETRAYER_OFFER_COOLDOWN_SECONDS * LOGICFRAMES_PER_SECOND;
+		gxAnnounce(ally, L" has ended the alliance with ", human, L"!");
+		GXSinglePlayerCheat::noteEvent(GXSinglePlayerCheat::EVENT_ALLIANCE_ENDED, ally, human);
+		return;
+	}
+
+	// The enemy that thinks best of the human, if high enough, offers an alliance.
+	if (state.offerFrom == 0)
+	{
+		Player *best = nullptr;
+		for (size_t i = 0; i < computers.size(); ++i)
+		{
+			Player *enemy = computers[i];
+			if (gxRelation(enemy, human) == ALLIES
+				|| GXSinglePlayerCheat::isBetrayed(enemy->getPlayerIndex(), human->getPlayerIndex())
+				|| frame < state.offerCooldown[enemy->getPlayerIndex()]
+				|| GXSinglePlayerCheat::opinionOf(enemy, human) <= GXSinglePlayerCheat::OPINION_OFFER)
+				continue;
+			if (best == nullptr || GXSinglePlayerCheat::opinionOf(enemy, human) > GXSinglePlayerCheat::opinionOf(best, human))
+				best = enemy;
+		}
+		if (best != nullptr)
+		{
+			state.offerFrom = best->getPlayerIndex() + 1;
+			state.offerExpireFrame = frame + OFFER_SECONDS * LOGICFRAMES_PER_SECOND;
+			gxAnnounce(best, L" offers ", human, L" an alliance");
+			return;
+		}
+	}
+
+	// GeneralsX @feature Android port 17/12/2026 Requests: now and then a computer player asks the
+	// human for something -- an ally for help against an enemy you share, or for money when it is
+	// poor; an enemy that has come to think well enough of you pays for a truce. One at a time, never
+	// beside an alliance offer, answered from the overlay (RESPOND_REQUEST, GameLogicDispatch.cpp).
+	if (state.offerFrom != 0 || state.requestKind != GXSinglePlayerCheat::REQUEST_NONE || state.helpFrom != 0
+		|| GameLogicRandomValue(1, 100) > GXSinglePlayerCheat::REQUEST_CHANCE)
+		return;
+
+	struct Candidate { Int kind; Player *from; Player *target; };
+	std::vector<Candidate> candidates;
+	for (size_t i = 0; i < computers.size(); ++i)
+	{
+		Player *computer = computers[i];
+		const Relationship withHuman = gxRelation(computer, human);
+		if (withHuman == ALLIES)
+		{
+			if (computer->getMoney()->countMoney() < (UnsignedInt)GXSinglePlayerCheat::POOR_ALLY_MONEY)
+			{
+				Candidate c = { GXSinglePlayerCheat::REQUEST_MONEY, computer, nullptr };
+				candidates.push_back(c);
+			}
+			// An enemy both of them are at war with: its current target if it qualifies, else the first.
+			Player *target = nullptr;
+			Player *current = computer->getCurrentEnemy();
+			if (current != nullptr && GXSinglePlayerCheat::isDiplomacySide(current) && current != human
+				&& gxRelation(computer, current) == ENEMIES && gxRelation(human, current) == ENEMIES)
+				target = current;
+			for (Int n = 0; target == nullptr && n < ThePlayerList->getPlayerCount(); ++n)
+			{
+				Player *other = ThePlayerList->getNthPlayer(n);
+				if (GXSinglePlayerCheat::isDiplomacySide(other) && other != human && other != computer
+					&& gxRelation(computer, other) == ENEMIES && gxRelation(human, other) == ENEMIES)
+					target = other;
+			}
+			if (target != nullptr)
+			{
+				Candidate c = { GXSinglePlayerCheat::REQUEST_HELP, computer, target };
+				candidates.push_back(c);
+			}
+		}
+		else if (withHuman == ENEMIES
+			&& !GXSinglePlayerCheat::isBetrayed(computer->getPlayerIndex(), human->getPlayerIndex())
+			&& GXSinglePlayerCheat::opinionOf(computer, human) >= GXSinglePlayerCheat::TRUCE_MIN_OPINION
+			&& computer->getMoney()->countMoney() >= (UnsignedInt)GXSinglePlayerCheat::TRUCE_MIN_MONEY)
+		{
+			Candidate c = { GXSinglePlayerCheat::REQUEST_TRUCE, computer, nullptr };
+			candidates.push_back(c);
+		}
+	}
+	if (candidates.empty())
+		return;
+
+	const Candidate &pick = candidates[GameLogicRandomValue(0, (Int)candidates.size() - 1)];
+	state.requestKind = pick.kind;
+	state.requestFrom = pick.from->getPlayerIndex();
+	state.requestTarget = pick.target != nullptr ? pick.target->getPlayerIndex() : -1;
+	state.requestAmount = GXSinglePlayerCheat::REQUEST_AMOUNT;
+	state.requestExpireFrame = frame + GXSinglePlayerCheat::REQUEST_SECONDS * LOGICFRAMES_PER_SECOND;
+	++state.requestSerial;
+	gxAnnounce(pick.from, pick.kind == GXSinglePlayerCheat::REQUEST_HELP ? L" asks for your help"
+		: pick.kind == GXSinglePlayerCheat::REQUEST_MONEY ? L" asks you for money" : L" offers money for a truce",
+		nullptr, L"");
+}
+
+//-------------------------------------------------------------------------------------------------
 void VictoryConditions::update()
 {
+	gxUpdateLiveDiplomacy();
+
 	if (!TheRecorder->isMultiplayer() || (m_localSlotNum < 0 && !m_isObserver))
 		return;
 
@@ -288,7 +560,7 @@ Player* VictoryConditions::findFirstUndefeatedPlayer()
 void VictoryConditions::markAllianceVictorious(Player* victoriousPlayer)
 {
 	// GeneralsX: with "last side standing" only the survivor has won, not its (defeated) allies.
-	if (GXSinglePlayerCheat::diplomacyState().lastManStanding)
+	if (GXSinglePlayerCheat::lastSideStandingRule())
 	{
 		for (Int i = 0; i < MAX_PLAYER_COUNT; ++i)
 		{

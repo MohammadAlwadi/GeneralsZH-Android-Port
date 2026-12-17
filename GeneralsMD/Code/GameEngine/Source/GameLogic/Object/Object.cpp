@@ -3022,10 +3022,18 @@ static void gxRecordAllyKill(Player *killer, Player *victim)
 		return;
 	if (killer->getRelationship(victim->getDefaultTeam()) != ALLIES)
 		return;
+	// With live diplomacy the relationship meter handles harm to allies (gxOpinionAfterKill).
+	if (GXSinglePlayerCheat::diplomacyState().liveDiplomacy)
+		return;
 
 	const Int k = killer->getPlayerIndex();
 	const Int v = victim->getPlayerIndex();
 	if (k < 0 || v < 0 || k >= MAX_PLAYER_COUNT || v >= MAX_PLAYER_COUNT)
+		return;
+
+	// The fighting just before an alliance does not count (BETRAYAL_GRACE_SECONDS).
+	const UnsignedInt since = GXSinglePlayerCheat::diplomacyState().allianceFrame[k][v];
+	if (since != 0 && TheGameLogic->getFrame() < since + GXSinglePlayerCheat::BETRAYAL_GRACE_SECONDS * LOGICFRAMES_PER_SECOND)
 		return;
 
 	GXSinglePlayerCheat::DiplomacyState &state = GXSinglePlayerCheat::diplomacyState();
@@ -3036,8 +3044,10 @@ static void gxRecordAllyKill(Player *killer, Player *victim)
 
 	state.betrayed[k][v] = TRUE;
 	state.betrayed[v][k] = TRUE;
-	killer->setPlayerRelationship(victim, ENEMIES);
-	victim->setPlayerRelationship(killer, ENEMIES);
+	GXSinglePlayerCheat::setSidesRelationship(killer, victim, ENEMIES);
+	GXSinglePlayerCheat::noteEvent(GXSinglePlayerCheat::EVENT_BETRAYAL_KILLS, killer, victim);
+	if (victim->getPlayerType() == PLAYER_COMPUTER)
+		GXSinglePlayerCheat::setOpinion(victim, killer, 0);
 
 	// The betrayed side turns on the traitor; everyone else re-checks its target.
 	for (Int n = 0; n < ThePlayerList->getPlayerCount(); ++n)
@@ -3055,6 +3065,92 @@ static void gxRecordAllyKill(Player *killer, Player *victim)
 		text.concat(killer->getPlayerDisplayName());
 		text.concat(L" for good");
 		TheInGameUI->messageNoFormat(text);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature Android port 17/12/2026 Live diplomacy's relationship meter
+// (GXSinglePlayerCheat::opinionOf) after the human destroys something of a computer player:
+//  - its enemy at war with the human: ordinary losses are war and change nothing, but a superweapon
+//    strike (nuke, particle cannon, SCUD storm) wipes the meter out;
+//  - its ally: every unit or building lost costs OPINION_ALLY_LOSS (after a short grace, so shells
+//    already in the air when the alliance was made do not count); under 50% it leaves the alliance;
+//  - every other computer player at war with it thinks a little better of the human.
+static Bool gxIsSuperweaponKill(const Object *killer, const Object *victim)
+{
+	const Object *source = killer;
+	for (Int depth = 0; source != nullptr && depth < 3; ++depth)
+	{
+		if (source->isKindOf(KINDOF_FS_SUPERWEAPON))
+			return TRUE;
+		source = TheGameLogic->findObjectByID(source->getProducerID());
+	}
+	const DamageInfo *damage = victim->getBodyModule() ? victim->getBodyModule()->getLastDamageInfo() : nullptr;
+	return damage != nullptr && damage->in.m_sourceTemplate != nullptr
+		&& damage->in.m_sourceTemplate->isKindOf(KINDOF_FS_SUPERWEAPON);
+}
+
+static void gxOpinionAfterKill(Player *killer, Player *victim, Bool superweapon)
+{
+	if (killer == nullptr || victim == nullptr || killer == victim || killer->getPlayerType() != PLAYER_HUMAN
+		|| !GXSinglePlayerCheat::diplomacyState().liveDiplomacy || !GXSinglePlayerCheat::allowedInLogic())
+		return;
+
+	if (victim->getPlayerType() == PLAYER_COMPUTER)
+	{
+		if (superweapon)
+		{
+			GXSinglePlayerCheat::setOpinion(victim, killer, 0);
+		}
+		else if (victim->getRelationship(killer->getDefaultTeam()) == ALLIES)
+		{
+			const Int v = victim->getPlayerIndex();
+			const Int k = killer->getPlayerIndex();
+			const UnsignedInt since = (v >= 0 && k >= 0 && v < MAX_PLAYER_COUNT && k < MAX_PLAYER_COUNT)
+				? GXSinglePlayerCheat::diplomacyState().allianceFrame[v][k] : 0;
+			if (since == 0 || TheGameLogic->getFrame() >= since + GXSinglePlayerCheat::BETRAYAL_GRACE_SECONDS * LOGICFRAMES_PER_SECOND)
+				GXSinglePlayerCheat::changeOpinion(victim, killer, -(Int)GXSinglePlayerCheat::OPINION_ALLY_LOSS);
+		}
+	}
+
+	for (Int n = 0; n < ThePlayerList->getPlayerCount(); ++n)
+	{
+		Player *other = ThePlayerList->getNthPlayer(n);
+		if (other == nullptr || other == victim || other == killer || other->getPlayerType() != PLAYER_COMPUTER
+			|| !GXSinglePlayerCheat::isDiplomacySide(other)
+			|| other->getRelationship(victim->getDefaultTeam()) != ENEMIES)
+			continue;
+		GXSinglePlayerCheat::changeOpinion(other, killer, GXSinglePlayerCheat::OPINION_ENEMY_HIT);
+	}
+
+	// Help that was asked for and accepted (RESPOND_REQUEST): count the asker's enemy's losses.
+	GXSinglePlayerCheat::DiplomacyState &state = GXSinglePlayerCheat::diplomacyState();
+	if (state.helpFrom != 0 && victim->getPlayerIndex() == state.helpTarget)
+	{
+		Player *asker = ThePlayerList->getNthPlayer(state.helpFrom - 1);
+		++state.helpKills;
+		if (asker == nullptr)
+		{
+			state.helpFrom = 0;
+		}
+		else if (state.helpKills >= GXSinglePlayerCheat::HELP_KILLS)
+		{
+			state.helpFrom = 0;
+			GXSinglePlayerCheat::changeOpinion(asker, killer, GXSinglePlayerCheat::OPINION_HELP_DONE);
+			if (TheInGameUI != nullptr)
+			{
+				UnicodeString text(L"Diplomacy: ");
+				text.concat(asker->getPlayerDisplayName());
+				text.concat(L" thanks you for the help");
+				TheInGameUI->messageNoFormat(text);
+			}
+		}
+		else if (TheInGameUI != nullptr)
+		{
+			UnicodeString text;
+			text.format(L"Diplomacy: help %d/%d", (int)state.helpKills, (int)GXSinglePlayerCheat::HELP_KILLS);
+			TheInGameUI->messageNoFormat(text);
+		}
 	}
 }
 
@@ -3085,6 +3181,7 @@ void Object::scoreTheKill( const Object *victim )
 	}
 
 	gxRecordAllyKill(controller, victimController);
+	gxOpinionAfterKill(controller, victimController, gxIsSuperweaponKill(this, victim));
 
 	Relationship r = getRelationship(victim);
 	if (r != ENEMIES)

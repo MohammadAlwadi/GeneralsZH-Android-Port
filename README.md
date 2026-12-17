@@ -22,13 +22,22 @@
 
 ### What's new in this edition
 
+**New in 1.4.3.2**
+- **Live diplomacy** (Zero Hour skirmish), chosen in the launcher — *Off / Live / Free*:
+  - Every computer general has a **relationship with you, 0–100%**. Gifts (from your own money) raise it; above **80%** they offer an alliance, an ally under **50%** leaves you. Allying with a friend of theirs raises it, declaring war on a friend or allying with an enemy lowers it, losing their units to you lowers it, and a **superweapon** strike wipes it out.
+  - You cannot ally with a general below 50% (declaring war is always possible). You can pay an ally to declare war on someone.
+  - **Allies ask you** for help (destroy 5 of an enemy's units or buildings within 6 minutes), for money, or offer a paid truce.
+  - Starts after five minutes; *last side standing* is always on.
+  - **Live** is played **without cheats**: the cheat button is gone and every cheat is refused. **Free** is the same diplomacy with the cheats allowed, both in one button.
+- **Diplomacy is kept in save games** (relationships, offers, requests); older saves still load.
+- **Generals (original game)** gets its own floating cheat button: money, general point, instant build, reveal map.
+- **Deselect button** — a see-through button that clears the selection, in both games (multiplayer too); on the left edge, a long press lets you drag it anywhere.
+- **Update notice** — the launcher checks this repository's releases (once a day, or with *Check now*) and offers to download a newer Alwadi Edition.
+
 **Cheat menu (floating button)** — single-player only; hidden in multiplayer games.
 - **Touch of Destruction** (formerly Hand of God) works on touch: while it is on, tapping any unit or building destroys it, even with units selected.
 - **Instant Build (All Players)** — every side, AI included; a second tap turns it off for all.
 - **Switch Teams** only cycles through playable sides still in the match.
-- **Diplomacy** — every side in its own colour, with **Enemy / Ally** between *any* two sides, both ways. AI players re-pick their targets at once.
-  - **Last side standing** — when on, only the last surviving side wins, allies included.
-  - **Betrayal** — destroying 3 units or buildings of an ally makes it a permanent enemy.
 - **New look** — round gradient button, dark card with colour-coded **collapsible** sections.
 - **Hide / show** — long press (or *Hide button*) turns it into a draggable edge tab; tap the tab to bring it back. Fades when idle. A *Show cheat button* switch in the launcher.
 
@@ -47,7 +56,12 @@
 
 **نسخة معدّلة** من مشروع [MYSOREZ/GeneralsZH-Android-Port](https://github.com/MYSOREZ/GeneralsZH-Android-Port)، بواسطة **Mohammad Alwadi**. ليست النسخة الرسمية لذلك المشروع، فأبلغ عن مشاكل هذه النسخة [هنا](https://github.com/MohammadAlwadi/GeneralsZH-Android-Port/issues).
 
-- **قائمة الغش** (اللعب الفردي فقط): لمسة دمار تعمل باللمس، بناء فوري للجميع، دبلوماسية كاملة بين كل الأطراف (عدو / حليف)، خيار "حتى آخر لاعب"، وقاعدة الخيانة.
+- **الدبلوماسية الحية** (معارك Zero Hour، تُختار من المشغّل: معطّلة / حية / حرة): لكل جنرال من الكمبيوتر علاقة بك من 0 إلى 100%، ترفعها الهدايا وتخفضها الأسلحة الخارقة والتحالف مع أعدائه. فوق 80% يعرض التحالف، والحليف تحت 50% يتركك، والحلفاء يطلبون المساعدة أو المال أو الهدنة. الوضع الحي بلا غش، والحر نفس الدبلوماسية مع الغش في زر واحد.
+- **الدبلوماسية تُحفظ في ملفات الحفظ**، والحفظ القديم يبقى يعمل.
+- **زر غش للعبة Generals الأصلية:** المال ونقطة الجنرال والبناء الفوري وكشف الخريطة.
+- **زر إلغاء التحديد** شفاف على اليسار، يُحرّك بالضغط المطوّل، في اللعبتين.
+- **إشعار بالتحديثات:** المشغّل يتحقق من إصدارات هذا المستودع ويعرض تنزيل النسخة الأحدث.
+- **قائمة الغش** (اللعب الفردي فقط): لمسة دمار تعمل باللمس، بناء فوري للجميع، وتبديل الفرق.
 - **شكل جديد** بأقسام قابلة للطي، وإخفاء الزر في لسان على حافة الشاشة.
 - **المودات:** ملفات المود تتقدّم على ملفات اللعبة المفكوكة، فلا حاجة لحذف مجلد Scripts.
 - **تحديثات المحرك التلقائية معطّلة** في هذه النسخة حتى لا تستبدل تعديلاتها.

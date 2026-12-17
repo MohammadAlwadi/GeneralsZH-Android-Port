@@ -549,6 +549,10 @@ public class SetupActivity extends Activity {
                 : getString(R.string.mods_home_enabled, modsOn),
             () -> startActivityForResult(new Intent(this, ModManagerActivity.class), REQUEST_MODS));
 
+        if (!generals) {
+            buildDiplomacyCard(page);
+        }
+
         // The one thing this app exists to do, as the first thing on it.
         UiKit.button(page, UiKit.BTN_PRIMARY, R.drawable.ic_gzh_play,
             getString(R.string.setup_button_launch_game), this::onLaunchGame);
@@ -684,6 +688,9 @@ public class SetupActivity extends Activity {
         if (updateCheckRunning) {
             return;
         }
+        // Mohammad Alwadi 17/12/2026 A newer Alwadi Edition on GitHub (AppUpdateChecker): once a
+        // day with the automatic check, every time the player presses "check now".
+        AppUpdateChecker.checkInBackground(this, userAsked, this::showAlwadiUpdateDialog);
         updateCheckRunning = true;
         if (userAsked) {
             toast(getString(R.string.setup_updates_checking));
@@ -943,6 +950,21 @@ public class SetupActivity extends Activity {
         }
     }
 
+    // Mohammad Alwadi 17/12/2026 A newer Alwadi Edition is out: open its release page, where the
+    // player downloads the APK and installs it over this one (saves and settings stay).
+    private void showAlwadiUpdateDialog(String newer) {
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.alwadi_update_title)
+            .setMessage(getString(R.string.alwadi_update_message, newer,
+                AppUpdateChecker.installedVersion(this)))
+            .setPositiveButton(R.string.alwadi_update_download,
+                (dialog, which) -> AppUpdateChecker.openReleasePage(this))
+            .setNeutralButton(R.string.alwadi_update_skip,
+                (dialog, which) -> AppUpdateChecker.skipVersion(this, newer))
+            .setNegativeButton(R.string.alwadi_update_later, null)
+            .show();
+    }
+
     // The build's own version, as the manifest carries it -- no new string
     // resource needed, and it is the first thing any bug report needs.
     private String versionLabel() {
@@ -976,6 +998,40 @@ public class SetupActivity extends Activity {
             getString(R.string.replaycheck_title),
             getString(R.string.replaycheck_row_note),
             () -> startActivity(new Intent(this, ReplayCheckActivity.class)));
+    }
+
+    /**
+     * Mohammad Alwadi 17/12/2026 Zero Hour only: how skirmish matches handle diplomacy
+     * (DiplomacySettings) -- off, live (relationship meters) or free (a cheat) -- and the
+     * "last side standing" rule. A way to play, kept apart from the cheat menu.
+     */
+    private void buildDiplomacyCard(LinearLayout page) {
+        LinearLayout card = UiKit.card(page);
+        UiKit.sectionHeader(card, R.drawable.ic_gzh_globe, getString(R.string.diplomacy_title), false);
+        CharSequence[] modes = new CharSequence[] {
+            getString(R.string.diplomacy_mode_off),
+            getString(R.string.diplomacy_mode_live),
+            getString(R.string.diplomacy_mode_free)
+        };
+        final TextView description = UiKit.supporting(card, null);
+        final int[] descriptions = {
+            R.string.diplomacy_mode_off_desc, R.string.diplomacy_mode_live_desc, R.string.diplomacy_mode_free_desc
+        };
+        int current = DiplomacySettings.mode(this);
+        description.setText(getString(descriptions[current]));
+        UiKit.segmented(card, modes, current, index -> {
+            DiplomacySettings.setMode(this, index);
+            description.setText(getString(descriptions[index]));
+        });
+        // The segmented control is added after the text: put the text back under it.
+        card.removeView(description);
+        card.addView(description);
+
+        SwitchCompat lastSide = UiKit.switchRow(card,
+            getString(R.string.diplomacy_last_side), getString(R.string.diplomacy_last_side_desc));
+        lastSide.setChecked(DiplomacySettings.lastSideStanding(this));
+        lastSide.setOnCheckedChangeListener((button, checked) ->
+            DiplomacySettings.setLastSideStanding(this, checked));
     }
 
     // GeneralsX @feature Android port 05/10/2026 Issue #39: a pointer instead of native touch,

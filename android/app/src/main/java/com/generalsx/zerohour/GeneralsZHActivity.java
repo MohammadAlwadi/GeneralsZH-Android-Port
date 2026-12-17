@@ -61,10 +61,13 @@ public class GeneralsZHActivity extends SDLActivity {
     private static final String TAG = "GeneralsZH";
 
     private CheatOverlayView cheatOverlayView;
+    private CheatOverlayView diplomacyView;
+    private DeselectButton deselectButton;
 
 
     private static native boolean nativeCheatOverlayEnabled();
     private static native void nativeCheatOverlayCommand(int command);
+    private static native void nativeSetDiplomacySettings(int mode, boolean lastSideStanding);
 
     void sendCheatOverlayCommand(int command) {
         nativeCheatOverlayCommand(command);
@@ -72,11 +75,56 @@ public class GeneralsZHActivity extends SDLActivity {
 
     // GeneralsX @feature Android port 09/12/2026 Called from native (AndroidCheatOverlay.cpp) with the
     // sides for the cheat menu's diplomacy list, after the menu asked for them.
+    // Called from native (AndroidCheatOverlay.cpp): show the deselect button during a match only.
+    @SuppressWarnings("unused")
+    public void setDeselectButtonVisible(boolean visible) {
+        runOnUiThread(() -> {
+            if (deselectButton != null) {
+                deselectButton.setVisible(visible);
+            }
+        });
+    }
+
+    // Called from native when a live-diplomacy request to the player appears (kind > 0) or goes
+    // away (kind 0): an ally asking for help or money, an enemy paying for a truce.
+    @SuppressWarnings("unused")
+    public void setDiplomacyRequest(int kind, String name, int color, String target, int targetColor, int amount) {
+        runOnUiThread(() -> {
+            if (diplomacyView != null) {
+                diplomacyView.showRequest(kind, name == null ? "" : name, color,
+                        target == null ? "" : target, targetColor, amount);
+            }
+        });
+    }
+
+    // Called from native when the live-diplomacy logic notes an event (betrayal, broken alliance,
+    // coalition): a warning banner in the cheat overlay.
+    @SuppressWarnings("unused")
+    public void showDiplomacyAlert(int kind, String nameA, int colorA, String nameB, int colorB,
+                                   String nameC, int colorC) {
+        runOnUiThread(() -> {
+            if (diplomacyView != null) {
+                diplomacyView.showAlert(kind, nameA, colorA, nameB, colorB, nameC, colorC);
+            }
+        });
+    }
+
+    // GeneralsX @feature Android port 16/12/2026 Called from native (AndroidCheatOverlay.cpp) when the
+    // live-diplomacy alliance offer to the player appears (index >= 0) or goes away (index -1).
+    @SuppressWarnings("unused")
+    public void setDiplomacyOffer(int index, String name, int color) {
+        runOnUiThread(() -> {
+            if (diplomacyView != null) {
+                diplomacyView.showOffer(index, name == null ? "" : name, color);
+            }
+        });
+    }
+
     @SuppressWarnings("unused")
     public void setCheatOverlayPlayers(String payload) {
         runOnUiThread(() -> {
-            if (cheatOverlayView != null) {
-                cheatOverlayView.updatePlayers(payload == null ? "" : payload);
+            if (diplomacyView != null) {
+                diplomacyView.updatePlayers(payload == null ? "" : payload);
             }
         });
     }
@@ -86,6 +134,9 @@ public class GeneralsZHActivity extends SDLActivity {
         runOnUiThread(() -> {
             if (cheatOverlayView != null) {
                 cheatOverlayView.setVisible(visible);
+            }
+            if (diplomacyView != null) {
+                diplomacyView.setVisible(visible);
             }
         });
     }
@@ -459,12 +510,33 @@ public class GeneralsZHActivity extends SDLActivity {
 
         super.onCreate(savedInstanceState);
 
-        if (SetupActivity.GAME_ZERO_HOUR.equals(game)
-                && nativeCheatOverlayEnabled() && mLayout != null
+        // Mohammad Alwadi 17/12/2026 The floating buttons follow the launcher's diplomacy choice
+        // (DiplomacySettings), which the engine also applies at the start of every Zero Hour
+        // skirmish match:
+        //  - off:  the cheat button, if "Show cheat button" is on;
+        //  - live: only the diplomacy button -- live diplomacy is played without cheats (the engine
+        //          refuses them too);
+        //  - free: one button with the cheats and the free diplomacy matrix together.
+        if (SetupActivity.GAME_ZERO_HOUR.equals(game) && nativeCheatOverlayEnabled() && mLayout != null) {
+            int diplomacyMode = DiplomacySettings.mode(this);
+            nativeSetDiplomacySettings(diplomacyMode, DiplomacySettings.lastSideStanding(this));
+            if (diplomacyMode == DiplomacySettings.MODE_LIVE) {
+                diplomacyView = new CheatOverlayView(this, mLayout, CheatOverlayView.KIND_DIPLOMACY);
+            } else if (diplomacyMode == DiplomacySettings.MODE_FREE) {
+                diplomacyView = new CheatOverlayView(this, mLayout, CheatOverlayView.KIND_COMBINED);
+            } else if (CheatOverlayView.isEnabled(this)) {
+                cheatOverlayView = new CheatOverlayView(this, mLayout, CheatOverlayView.KIND_CHEATS);
+            }
+        } else if (SetupActivity.GAME_GENERALS.equals(game) && nativeCheatOverlayEnabled() && mLayout != null
                 && CheatOverlayView.isEnabled(this)) {
-            // Hidden/shown by the player with the button's own controls (CheatOverlayView);
-            // not created at all when the launcher's "Show cheat button" switch is off.
-            cheatOverlayView = new CheatOverlayView(this, mLayout);
+            // Mohammad Alwadi 17/12/2026 Generals: its own smaller cheat button (no diplomacy).
+            cheatOverlayView = new CheatOverlayView(this, mLayout, CheatOverlayView.KIND_GENERALS);
+        }
+
+        // Both games: a see-through button that clears the selection; the engine shows it in matches.
+        if (mLayout != null) {
+            deselectButton = new DeselectButton(this, mLayout,
+                    () -> nativeCheatOverlayCommand(DeselectButton.command()));
         }
     }
 

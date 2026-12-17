@@ -450,6 +450,9 @@ public:
 	Player  *getCurrentEnemy();
 	/// GeneralsX: tell this player's AI (if any) that relationships changed (AIPlayer::gxDiplomacyChanged).
 	void gxDiplomacyChanged(Player *preferredEnemy);
+	/// GeneralsX: a and b just became allies; units of either still attacking the other, or computer
+	/// units left idle in the other's base, get new orders (Player.cpp).
+	static void gxReleaseAllianceTargets(Player *a, Player *b);
 
 	/// Is this player a skirmish ai player?
 	Bool isSkirmishAIPlayer();

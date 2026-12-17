@@ -91,6 +91,7 @@
 #include "GameNetwork/GameSpy/BuddyThread.h"
 
 #include "ww3d.h"
+#include "GameLogic/GXSinglePlayerCheat.h"
 
 #if defined(RTS_DEBUG)
 /*non-static*/ Real TheSkateDistOverride = 0.0f;
@@ -3540,7 +3541,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
     case GameMessage::MSG_CHEAT_RUNSCRIPT8:
     case GameMessage::MSG_CHEAT_RUNSCRIPT9:
 		{
-			if ( !TheGameLogic->isInMultiplayerGame() )
+			if ( !TheGameLogic->isInMultiplayerGame() && !GXSinglePlayerCheat::liveDiplomacyRunning() )
 			{
 				if( TheScriptEngine )
 				{
@@ -3557,7 +3558,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
     //--------------------------------------------------------------------------------------
     case GameMessage::MSG_CHEAT_TOGGLE_SPECIAL_POWER_DELAYS:
 		{
-			if ( !TheGameLogic->isInMultiplayerGame() )
+			if ( !TheGameLogic->isInMultiplayerGame() && !GXSinglePlayerCheat::liveDiplomacyRunning() )
 			{
 				if( TheGlobalData )
 				{
@@ -3579,7 +3580,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
     //--------------------------------------------------------------------------------------
     case GameMessage::MSG_CHEAT_SWITCH_TEAMS:
 		{
-			if ( !TheGameLogic->isInMultiplayerGame() )
+			if ( !TheGameLogic->isInMultiplayerGame() && !GXSinglePlayerCheat::liveDiplomacyRunning() )
 			{
 				if (TheGameLogic->isInGame())
 				{
@@ -3624,7 +3625,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
     //--------------------------------------------------------------------------------------
     case GameMessage::MSG_CHEAT_KILL_SELECTION:
 		{
-			if ( !TheGameLogic->isInMultiplayerGame() )
+			if ( !TheGameLogic->isInMultiplayerGame() && !GXSinglePlayerCheat::liveDiplomacyRunning() )
 			{
 				// THIS CALLS THE STANDARD DEBUG MESSAGE, WHICH IS CALLED:
 				TheMessageStream->appendMessage( GameMessage::MSG_DEBUG_KILL_SELECTION );
@@ -3634,7 +3635,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		}
     case GameMessage::MSG_CHEAT_INSTANT_BUILD:
 		{
-			if ( !TheGameLogic->isInMultiplayerGame() )
+			if ( !TheGameLogic->isInMultiplayerGame() && !GXSinglePlayerCheat::liveDiplomacyRunning() )
 			{
 				// Doesn't make a valid network message
 				Player *localPlayer = ThePlayerList->getLocalPlayer();
@@ -3651,7 +3652,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		}
     case GameMessage::MSG_CHEAT_ADD_CASH:
 		{
-			if ( !TheGameLogic->isInMultiplayerGame() )
+			if ( !TheGameLogic->isInMultiplayerGame() && !GXSinglePlayerCheat::liveDiplomacyRunning() )
 			{
 				Player *localPlayer = ThePlayerList->getLocalPlayer();
 				Money *money = localPlayer->getMoney();
@@ -3662,7 +3663,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		}
     case GameMessage::MSG_CHEAT_GIVE_ALL_SCIENCES:
 		{
-			if ( !TheGameLogic->isInMultiplayerGame() )
+			if ( !TheGameLogic->isInMultiplayerGame() && !GXSinglePlayerCheat::liveDiplomacyRunning() )
 			{
 				Player *player = ThePlayerList->getLocalPlayer();
 				if (player)
@@ -3676,7 +3677,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		}
     case GameMessage::MSG_CHEAT_GIVE_SCIENCEPURCHASEPOINTS:
 		{
-			if ( !TheGameLogic->isInMultiplayerGame() )
+			if ( !TheGameLogic->isInMultiplayerGame() && !GXSinglePlayerCheat::liveDiplomacyRunning() )
 			{
 				Player *player = ThePlayerList->getLocalPlayer();
 				if (player)
@@ -3689,7 +3690,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		}
 		case GameMessage::MSG_CHEAT_SHOW_HEALTH:
 		{
-			if ( !TheGameLogic->isInMultiplayerGame() )
+			if ( !TheGameLogic->isInMultiplayerGame() && !GXSinglePlayerCheat::liveDiplomacyRunning() )
 			{
 				TheWritableGlobalData->m_showObjectHealth = 1 - TheGlobalData->m_showObjectHealth;
 
@@ -3703,7 +3704,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		}
 		case GameMessage::MSG_CHEAT_TOGGLE_MESSAGE_TEXT:
 		{
-			if ( !TheGameLogic->isInMultiplayerGame() )
+			if ( !TheGameLogic->isInMultiplayerGame() && !GXSinglePlayerCheat::liveDiplomacyRunning() )
 			{
 
 				// toggle the message state

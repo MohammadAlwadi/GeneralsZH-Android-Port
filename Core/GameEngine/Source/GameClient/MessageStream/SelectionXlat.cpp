@@ -56,6 +56,7 @@
 #include "GameClient/SelectionInfo.h"
 #include "GameClient/SelectionXlat.h"
 #include "GameClient/TerrainVisual.h"
+#include "GameLogic/GXSinglePlayerCheat.h"
 
 
 //-----------------------------------------------------------------------------
@@ -1394,7 +1395,7 @@ GameMessageDisposition SelectionTranslator::onMetaOptions(MAYBE_UNUSED const Gam
 
 GameMessageDisposition SelectionTranslator::onCheatToggleHandOfGodMode(MAYBE_UNUSED const GameMessage *msg)
 {
-	if ( !TheGameLogic->isInMultiplayerGame() )
+	if ( !TheGameLogic->isInMultiplayerGame() && !GXSinglePlayerCheat::liveDiplomacyRunning() )
 	{
 		m_HandOfGodSelectionMode = !m_HandOfGodSelectionMode;
 		TheInGameUI->message( L"Touch of Destruction is %s", m_HandOfGodSelectionMode ? L"ON" : L"OFF" );

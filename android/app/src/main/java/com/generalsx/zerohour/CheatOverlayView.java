@@ -43,11 +43,24 @@ final class CheatOverlayView {
 
     static final String PREFS = "gx_cheat_overlay";
     static final String KEY_ENABLED = "enabled";
-    static final String KEY_HIDDEN = "hidden";
-    private static final String KEY_X = "x";
-    private static final String KEY_Y = "y";
-    private static final String KEY_TAB_RIGHT = "tab_right";
-    private static final String KEY_TAB_Y = "tab_y";
+    // Preference keys; the diplomacy button's carry a "dip_" prefix so the two buttons keep their
+    // own place, tab and folded sections (see the constructor).
+    private final String KEY_HIDDEN;
+    private final String KEY_X;
+    private final String KEY_Y;
+    private final String KEY_TAB_RIGHT;
+    private final String KEY_TAB_Y;
+    /** What the button holds (DiplomacySettings decides, GeneralsZHActivity creates it). */
+    static final int KIND_CHEATS = 0;      // cheats only (diplomacy off)
+    static final int KIND_DIPLOMACY = 1;   // diplomacy only, no cheats (live diplomacy)
+    static final int KIND_COMBINED = 2;    // cheats and live diplomacy together in one button (free diplomacy)
+    static final int KIND_GENERALS = 3;    // Generals (original game): money, general point, instant build, reveal map
+    /** The diplomacy-only button: its own look and place. */
+    private final boolean diplomacy;
+    /** The button has the diplomacy panel (alone or as a section of the cheat menu). */
+    private final boolean withDiplomacy;
+    private final boolean combined;
+    private final boolean generals;
 
     private static final long FADE_DELAY_MS = 4000;
     private static final float FADED_ALPHA = 0.4f;
@@ -62,6 +75,15 @@ final class CheatOverlayView {
     private static final int PLAYERS_REQUEST = 100;
     private static final int LAST_MAN_STANDING_OFF = 101;
     private static final int LAST_MAN_STANDING_ON = 102;
+    private static final int OFFER_ACCEPT = 103;
+    private static final int OFFER_REJECT = 104;
+    private static final int LIVE_DIPLOMACY_OFF = 105;
+    private static final int LIVE_DIPLOMACY_ON = 106;
+    private static final int GIFT_BASE = 1000;     // + index * 2 + (5,000 ? 1 : 0)
+    private static final int BRIBE_BASE = 1100;    // + ally * 16 + target
+    private static final int OPINION_OFFER = 80;
+    private static final int OPINION_BREAK = 50;
+    private static final int BRIBE_MIN_OPINION = 70;
     private static final int DIPLOMACY_BASE = 200;
     private static final int ENEMIES = 0;
     private static final int ALLIES = 2;
@@ -99,9 +121,18 @@ final class CheatOverlayView {
     private static final Object[][] SECTIONS = {
         { "ECONOMY", "الاقتصاد", 0xFF34D399, new int[] { 5, 7, 6 } },
         { "BUILD", "البناء", 0xFF60A5FA, new int[] { 3, 10 } },
-        { "COMBAT", "القتال", 0xFFF87171, new int[] { 2, 0 } },
-        { "DIPLOMACY", "الدبلوماسية", 0xFFC084FC, new int[] { 1 } },
+        { "COMBAT", "القتال", 0xFFF87171, new int[] { 2, 0, 1 } },
         { "MAP & VIEW", "الخريطة والعرض", 0xFFFBBF24, new int[] { 4, 8, 9 } }
+    };
+
+    /**
+     * Mohammad Alwadi 17/12/2026 The Generals (original game) menu: the four cheats its engine can
+     * apply as logic messages (AndroidCheatOverlay.cpp, executeGeneralsCommand).
+     */
+    private static final Object[][] SECTIONS_GENERALS = {
+        { "ECONOMY", "الاقتصاد", 0xFF34D399, new int[] { 5, 7 } },
+        { "BUILD", "البناء", 0xFF60A5FA, new int[] { 3 } },
+        { "MAP", "الخريطة", 0xFFFBBF24, new int[] { 4 } }
     };
 
     /** The launcher's "Show cheat button" switch; on unless turned off. */
@@ -142,7 +173,30 @@ final class CheatOverlayView {
     private final java.util.List<Side> sides = new java.util.ArrayList<>();
     private final java.util.Map<Integer, Integer> relations = new java.util.HashMap<>();
     private final java.util.Set<Integer> betrayed = new java.util.HashSet<>();
+    /** Live diplomacy's meter: each computer player's opinion of the local player, 0-100. */
+    private final java.util.Map<Integer, Integer> opinions = new java.util.HashMap<>();
+    private int bribeChooserFor = -1;   // the ally whose "declare war on..." list is open
     private boolean lastManStanding;
+    private boolean liveDiplomacy;
+    private View offerCard;
+    private View requestCard;
+    private static final int REQUEST_ACCEPT = 108;
+    private static final int REQUEST_REJECT = 109;
+    private static final int REQUEST_HELP = 1;
+    private static final int REQUEST_MONEY = 2;
+    private static final int REQUEST_TRUCE = 3;
+    private View alertCard;
+    // An anonymous class, not a lambda: a lambda in a field initializer may not read the final
+    // field `parent` before the constructor has set it.
+    private final Runnable hideAlert = new Runnable() {
+        @Override
+        public void run() {
+            if (alertCard != null) {
+                parent.removeView(alertCard);
+                alertCard = null;
+            }
+        }
+    };
     private int perspective = -1;   // the side whose relationships the list shows
     private final FrameLayout tab;
     private final View tabStrip;
@@ -191,7 +245,17 @@ final class CheatOverlayView {
         }
     };
 
-    CheatOverlayView(Activity activity, ViewGroup parent) {
+    CheatOverlayView(Activity activity, ViewGroup parent, int kind) {
+        this.diplomacy = kind == KIND_DIPLOMACY;
+        this.combined = kind == KIND_COMBINED;
+        this.generals = kind == KIND_GENERALS;
+        this.withDiplomacy = kind == KIND_DIPLOMACY || kind == KIND_COMBINED;
+        String prefix = diplomacy ? "dip_" : "";
+        KEY_HIDDEN = prefix + "hidden";
+        KEY_X = prefix + "x";
+        KEY_Y = prefix + "y";
+        KEY_TAB_RIGHT = prefix + "tab_right";
+        KEY_TAB_Y = prefix + "tab_y";
         this.activity = activity;
         this.parent = parent;
         this.preferences = activity.getSharedPreferences(PREFS, Activity.MODE_PRIVATE);
@@ -213,7 +277,7 @@ final class CheatOverlayView {
 
         // The floating button: a round gradient badge with a thin light ring and a soft shadow.
         toggleButton = new Button(activity);
-        toggleButton.setText("GX");
+        toggleButton.setText(diplomacy ? "🤝" : "GX");
         toggleButton.setTextColor(Color.WHITE);
         toggleButton.setTextSize(12);
         toggleButton.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
@@ -257,7 +321,7 @@ final class CheatOverlayView {
         header.setOrientation(LinearLayout.VERTICAL);
         header.setPadding(dp(4), 0, dp(4), dp(6));
         TextView title = new TextView(activity);
-        title.setText("CHEATS  ·  الغش");
+        title.setText(diplomacy ? "DIPLOMACY  ·  الدبلوماسية" : "CHEATS  ·  الغش");
         title.setTextColor(Color.WHITE);
         title.setTextSize(13);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
@@ -270,8 +334,18 @@ final class CheatOverlayView {
         header.addView(subtitle);
         commands.addView(header);
 
+        if (diplomacy) {
+            // One row per side, filled by the engine (updatePlayers) each time the menu opens.
+            playersBox = new LinearLayout(activity);
+            playersBox.setOrientation(LinearLayout.VERTICAL);
+            playersBox.setTag("players");
+            commands.addView(playersBox, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            showPlayersMessage("Loading players…", "جارٍ تحميل اللاعبين…");
+        }
+
         // Every section folds: its header opens and closes it, and the choice is remembered.
-        for (Object[] section : SECTIONS) {
+        for (Object[] section : diplomacy ? new Object[0][] : combined ? withDiplomacySection() : generals ? SECTIONS_GENERALS : SECTIONS) {
             int accent = (Integer) section[2];
             String key = (String) section[0];
             LinearLayout body = new LinearLayout(activity);
@@ -280,7 +354,7 @@ final class CheatOverlayView {
             commands.addView(body, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             if ("DIPLOMACY".equals(key)) {
-                // One row per side, filled by the engine (updatePlayers) each time the menu opens.
+                // Free diplomacy, inside the cheat menu: the matrix, filled when the section opens.
                 playersBox = new LinearLayout(activity);
                 playersBox.setOrientation(LinearLayout.VERTICAL);
                 playersBox.setTag("players");
@@ -330,7 +404,7 @@ final class CheatOverlayView {
                 rootWidth, ViewGroup.LayoutParams.WRAP_CONTENT);
 
         rootParams.leftMargin = preferences.getInt(KEY_X, dp(12));
-        rootParams.topMargin = preferences.getInt(KEY_Y, dp(100));
+        rootParams.topMargin = preferences.getInt(KEY_Y, dp(diplomacy ? 170 : 100));
 
         parent.addView(root, rootParams);
 
@@ -339,13 +413,13 @@ final class CheatOverlayView {
         tab = new FrameLayout(activity);
         tabStrip = new View(activity);
         GradientDrawable stripBackground = new GradientDrawable();
-        stripBackground.setColor(0xB36366F1);
+        stripBackground.setColor(diplomacy ? 0xB3A855F7 : 0xB36366F1);
         stripBackground.setCornerRadius(dp(4));
         tabStrip.setBackground(stripBackground);
         stripParams = new FrameLayout.LayoutParams(dp(TAB_STRIP_WIDTH_DP), dp(TAB_HEIGHT_DP));
         tab.addView(tabStrip, stripParams);
         tabParams = new RelativeLayout.LayoutParams(dp(TAB_TOUCH_WIDTH_DP), dp(TAB_HEIGHT_DP));
-        tabParams.topMargin = preferences.getInt(KEY_TAB_Y, dp(100));
+        tabParams.topMargin = preferences.getInt(KEY_TAB_Y, dp(diplomacy ? 170 : 100));
         tab.setVisibility(View.GONE);
         parent.addView(tab, tabParams);
         placeTabSide();
@@ -488,6 +562,14 @@ final class CheatOverlayView {
     /** The engine's visibility: false in multiplayer games, where cheats are refused anyway. */
     void setVisible(boolean visible) {
         engineVisible = visible;
+        if (!visible && offerCard != null) {
+            parent.removeView(offerCard);
+            offerCard = null;
+        }
+        if (!visible && requestCard != null) {
+            parent.removeView(requestCard);
+            requestCard = null;
+        }
         applyVisibility();
     }
 
@@ -539,11 +621,13 @@ final class CheatOverlayView {
         boolean changed = open != menuOpen;
         menuOpen = open;
         toggleButton.setBackground(buttonBackground(open));
-        toggleButton.setText(open ? "✕" : "GX");
+        toggleButton.setText(open ? "✕" : diplomacy ? "🤝" : "GX");
         if (open) {
             scroll.setVisibility(View.VISIBLE);
             if (changed) {
-                requestPlayers();
+                if (withDiplomacy) {
+                    requestPlayers();
+                }
                 scroll.setAlpha(0f);
                 scroll.setTranslationY(-dp(8));
                 scroll.animate().alpha(1f).translationY(0f).setDuration(160).start();
@@ -592,6 +676,14 @@ final class CheatOverlayView {
     // ---------------------------------------------------------------------------------------
     // Diplomacy list
 
+    /** The cheat sections plus a Diplomacy section (free diplomacy: one button for both). */
+    private static Object[][] withDiplomacySection() {
+        Object[][] all = new Object[SECTIONS.length + 1][];
+        System.arraycopy(SECTIONS, 0, all, 0, SECTIONS.length);
+        all[SECTIONS.length] = new Object[] { "DIPLOMACY", "الدبلوماسية", 0xFFC084FC, new int[0] };
+        return all;
+    }
+
     private void requestPlayers() {
         if (activity instanceof GeneralsZHActivity) {
             ((GeneralsZHActivity) activity).sendCheatOverlayCommand(PLAYERS_REQUEST);
@@ -610,6 +702,7 @@ final class CheatOverlayView {
         sides.clear();
         relations.clear();
         betrayed.clear();
+        opinions.clear();
         for (String line : payload.split("\n")) {
             String[] f = line.split("\t", 5);
             try {
@@ -625,6 +718,10 @@ final class CheatOverlayView {
                     }
                 } else if (f.length >= 2 && "L".equals(f[0])) {
                     lastManStanding = "1".equals(f[1]);
+                } else if (f.length >= 2 && "D".equals(f[0])) {
+                    liveDiplomacy = "1".equals(f[1]);
+                } else if (f.length >= 3 && "O".equals(f[0])) {
+                    opinions.put(Integer.parseInt(f[1]), Integer.parseInt(f[2]));
                 }
             } catch (NumberFormatException ignored) {
                 // a malformed line: skip it
@@ -658,9 +755,43 @@ final class CheatOverlayView {
             showPlayersMessage("No other players", "لا يوجد لاعبون آخرون");
             return;
         }
+        // Live diplomacy chosen in the launcher but not running (campaign, or the first moments of
+        // a match): never fall back to the free matrix, which is a cheat.
+        // Free diplomacy runs the same live rules (with the cheats beside them).
+        int launcherMode = DiplomacySettings.mode(activity);
+        if (!liveDiplomacy && (launcherMode == DiplomacySettings.MODE_LIVE
+                || launcherMode == DiplomacySettings.MODE_FREE)) {
+            showPlayersMessage("Live diplomacy runs in skirmish matches only",
+                    "الدبلوماسية الحية تعمل في معارك Skirmish فقط");
+            return;
+        }
         playersBox.removeAllViews();
 
-        playersBox.addView(lastManStandingRow(), menuRowParams());
+
+        // Live diplomacy: only the player's own relationships, which follow the meter.
+        if (liveDiplomacy) {
+            for (Side side : sides) {
+                if (side.local) {
+                    perspective = side.index;
+                }
+            }
+            TextView note = new TextView(activity);
+            note.setText(localizedCommand(
+                    "Alliances need relations of 50%+. Gifts and fighting their enemies raise them.",
+                    "التحالف يحتاج علاقة 50% أو أكثر. الهدايا ومحاربة أعدائهم ترفعها."));
+            note.setTextColor(0x99FFFFFF);
+            note.setTextSize(8);
+            note.setPadding(dp(4), dp(2), dp(4), dp(6));
+            playersBox.addView(note);
+            for (Side side : sides) {
+                if (side.index == perspective) {
+                    continue;
+                }
+                Integer relation = relations.get(pairKey(perspective, side.index));
+                playersBox.addView(playerRow(side, relation == null ? 1 : relation), menuRowParams());
+            }
+            return;
+        }
 
         // Whose relationships: one chip per side.
         TextView hint = new TextView(activity);
@@ -694,31 +825,39 @@ final class CheatOverlayView {
         }
     }
 
-    /** "Last side standing": an on/off row; victory then needs every other side gone, allies too. */
-    private View lastManStandingRow() {
+    private void toggleSetting(int command) {
+        wakeUp();
+        if (activity instanceof GeneralsZHActivity) {
+            ((GeneralsZHActivity) activity).sendCheatOverlayCommand(command);
+        }
+        rebuildDiplomacy();
+        handler.postDelayed(this::requestPlayers, 600);
+    }
+
+    /** An on/off row with a small hand-drawn switch (track, knob left = off, right = on). */
+    private View switchRow(String english, String arabic, boolean on, View.OnClickListener onClick) {
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(10), dp(6), dp(8), dp(6));
         GradientDrawable fill = new GradientDrawable();
-        fill.setColor(lastManStanding ? 0x26C084FC : 0x14FFFFFF);
+        fill.setColor(on ? 0x26C084FC : 0x14FFFFFF);
         fill.setCornerRadius(dp(12));
-        if (lastManStanding) {
+        if (on) {
             fill.setStroke(dp(1), 0x99C084FC);
         }
         row.setBackground(fill);
 
         TextView text = new TextView(activity);
-        text.setText(localizedCommand("Last side standing", "حتى آخر لاعب"));
+        text.setText(localizedCommand(english, arabic));
         text.setTextColor(0xF2FFFFFF);
         text.setTextSize(10);
         row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // A small switch drawn by hand: a track with the knob left (off) or right (on).
         FrameLayout track = new FrameLayout(activity);
         GradientDrawable trackShape = new GradientDrawable();
         trackShape.setCornerRadius(dp(10));
-        trackShape.setColor(lastManStanding ? 0xFFA855F7 : 0x33FFFFFF);
+        trackShape.setColor(on ? 0xFFA855F7 : 0x33FFFFFF);
         track.setBackground(trackShape);
         View knob = new View(activity);
         GradientDrawable knobShape = new GradientDrawable();
@@ -726,23 +865,370 @@ final class CheatOverlayView {
         knobShape.setColor(Color.WHITE);
         knob.setBackground(knobShape);
         FrameLayout.LayoutParams knobParams = new FrameLayout.LayoutParams(dp(16), dp(16));
-        knobParams.gravity = (lastManStanding ? Gravity.END : Gravity.START) | Gravity.CENTER_VERTICAL;
+        knobParams.gravity = (on ? Gravity.END : Gravity.START) | Gravity.CENTER_VERTICAL;
         knobParams.leftMargin = dp(2);
         knobParams.rightMargin = dp(2);
         track.addView(knob, knobParams);
         row.addView(track, new LinearLayout.LayoutParams(dp(36), dp(20)));
 
-        row.setOnClickListener(v -> {
-            wakeUp();
-            lastManStanding = !lastManStanding;
-            if (activity instanceof GeneralsZHActivity) {
-                ((GeneralsZHActivity) activity).sendCheatOverlayCommand(
-                        lastManStanding ? LAST_MAN_STANDING_ON : LAST_MAN_STANDING_OFF);
-            }
-            rebuildDiplomacy();
-            handler.postDelayed(this::requestPlayers, 600);
-        });
+        row.setOnClickListener(onClick);
         return row;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Alliance offers (live diplomacy)
+
+    /**
+     * Called (on the UI thread) when the engine's pending alliance offer changes: index -1 takes
+     * the card down. The card sits at the top centre of the screen, over the game, until answered
+     * or withdrawn by the engine.
+     */
+    void showOffer(int index, String name, int color) {
+        if (offerCard != null) {
+            parent.removeView(offerCard);
+            offerCard = null;
+        }
+        if (index < 0 || !engineVisible) {
+            return;
+        }
+        color |= 0xFF000000;
+
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        GradientDrawable panel = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] { 0xF21B2230, 0xF20E131B });
+        panel.setCornerRadius(dp(16));
+        panel.setStroke(dp(1.5f), color);
+        card.setBackground(panel);
+        card.setElevation(dp(14));
+        card.setClickable(true);
+
+        LinearLayout titleRow = new LinearLayout(activity);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        View dot = new View(activity);
+        GradientDrawable dotShape = new GradientDrawable();
+        dotShape.setShape(GradientDrawable.OVAL);
+        dotShape.setColor(color);
+        dot.setBackground(dotShape);
+        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(12), dp(12));
+        dotParams.rightMargin = dp(8);
+        titleRow.addView(dot, dotParams);
+        TextView who = new TextView(activity);
+        who.setText(name.isEmpty() ? "Player " + index : name);
+        who.setTextColor(color);
+        who.setTextSize(13);
+        who.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        titleRow.addView(who);
+        card.addView(titleRow);
+
+        TextView body = new TextView(activity);
+        body.setText(localizedCommand("offers you an alliance", "يعرض عليك تحالفاً"));
+        body.setTextColor(0xE6FFFFFF);
+        body.setTextSize(11);
+        body.setPadding(0, dp(6), 0, dp(10));
+        card.addView(body);
+
+        LinearLayout buttons = new LinearLayout(activity);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        TextView accept = relationButton("Accept", "قبول", 0xFF22C55E, true);
+        TextView reject = relationButton("Reject", "رفض", 0xFFEF4444, true);
+        LinearLayout.LayoutParams acceptParams = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        acceptParams.rightMargin = dp(8);
+        buttons.addView(accept, acceptParams);
+        buttons.addView(reject, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        card.addView(buttons);
+
+        accept.setOnClickListener(v -> answerOffer(true));
+        reject.setOnClickListener(v -> answerOffer(false));
+
+        RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
+                dp(250), ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.addRule(RelativeLayout.CENTER_HORIZONTAL);
+        params.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+        params.topMargin = dp(16);
+        parent.addView(card, params);
+        card.bringToFront();
+        card.setAlpha(0f);
+        card.setTranslationY(-dp(20));
+        card.animate().alpha(1f).translationY(0f).setDuration(220).start();
+        offerCard = card;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Diplomacy warnings
+
+    private static final int EVENT_BETRAYAL = 1;
+    private static final int EVENT_ALLIANCE_BROKEN = 2;
+    private static final int EVENT_COALITION = 3;
+    private static final int EVENT_BETRAYAL_KILLS = 4;
+
+    /**
+     * A warning banner at the top of the screen for a diplomacy event (live diplomacy, betrayal),
+     * names in their players' colours. Goes away after a few seconds or on a tap.
+     */
+    void showAlert(int kind, String nameA, int colorA, String nameB, int colorB,
+                   String nameC, int colorC) {
+        hideAlert.run();
+        handler.removeCallbacks(hideAlert);
+        if (!engineVisible) {
+            return;
+        }
+        colorA |= 0xFF000000;
+        colorB |= 0xFF000000;
+        colorC |= 0xFF000000;
+
+        final int accent;
+        final String titleEn;
+        final String titleAr;
+        android.text.SpannableStringBuilder en = new android.text.SpannableStringBuilder();
+        android.text.SpannableStringBuilder ar = new android.text.SpannableStringBuilder();
+        switch (kind) {
+            case EVENT_BETRAYAL:
+                accent = 0xFFEF4444;
+                titleEn = "BETRAYAL!";
+                titleAr = "خيانة!";
+                appendName(en, nameA, colorA); en.append(" has betrayed "); appendName(en, nameB, colorB);
+                appendName(ar, nameA, colorA); ar.append(" خان "); appendName(ar, nameB, colorB);
+                break;
+            case EVENT_BETRAYAL_KILLS:
+                // A is the player who destroyed the units, B the ally that lost them.
+                accent = 0xFFEF4444;
+                titleEn = "ALLY TURNED ENEMY";
+                titleAr = "حليف صار عدواً";
+                en.append("You destroyed units of "); appendName(en, nameB, colorB);
+                en.append(": enemies for good");
+                ar.append("دمّرت وحدات "); appendName(ar, nameB, colorB);
+                ar.append(": أصبح عدوك بشكل دائم");
+                break;
+            case EVENT_ALLIANCE_BROKEN:
+                accent = 0xFFFBBF24;
+                titleEn = "ALLIANCE BROKEN";
+                titleAr = "انهيار تحالف";
+                appendName(en, nameA, colorA); en.append(" and "); appendName(en, nameB, colorB);
+                en.append(" are now at war");
+                ar.append("الحرب بين "); appendName(ar, nameA, colorA); ar.append(" و");
+                appendName(ar, nameB, colorB);
+                break;
+            case EVENT_COALITION:
+                accent = 0xFFF97316;
+                titleEn = "COALITION";
+                titleAr = "تكتّل";
+                appendName(en, nameA, colorA); en.append(" and "); appendName(en, nameB, colorB);
+                en.append(" allied against "); appendName(en, nameC, colorC);
+                appendName(ar, nameA, colorA); ar.append(" و"); appendName(ar, nameB, colorB);
+                ar.append(" تحالفا ضد "); appendName(ar, nameC, colorC);
+                break;
+            case 5:   // EVENT_ALLIANCE_ENDED
+                accent = 0xFFF43F5E;
+                titleEn = "ALLIANCE ENDED";
+                titleAr = "انتهى التحالف";
+                appendName(en, nameA, colorA); en.append(" ended the alliance (relations under 50%)");
+                appendName(ar, nameA, colorA); ar.append(" أنهى التحالف معك (العلاقة أقل من 50%)");
+                break;
+            case 6:   // EVENT_WAR_BOUGHT
+                accent = 0xFFA855F7;
+                titleEn = "WAR DECLARED";
+                titleAr = "إعلان حرب";
+                appendName(en, nameA, colorA); en.append(" declared war on "); appendName(en, nameB, colorB);
+                appendName(ar, nameA, colorA); ar.append(" أعلن الحرب على "); appendName(ar, nameB, colorB);
+                break;
+            default:
+                return;
+        }
+
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+        GradientDrawable panel = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] { 0xF2261418, 0xF2140C0E });
+        panel.setCornerRadius(dp(14));
+        panel.setStroke(dp(2), accent);
+        card.setBackground(panel);
+        card.setElevation(dp(16));
+        card.setClickable(true);
+        card.setOnClickListener(v -> {
+            handler.removeCallbacks(hideAlert);
+            hideAlert.run();
+        });
+
+        TextView title = new TextView(activity);
+        title.setText("⚠  " + titleEn + "  ·  " + titleAr);
+        title.setTextColor(accent);
+        title.setTextSize(12);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        title.setLetterSpacing(0.06f);
+        card.addView(title);
+
+        TextView lineEn = new TextView(activity);
+        lineEn.setText(en);
+        lineEn.setTextColor(0xF2FFFFFF);
+        lineEn.setTextSize(11);
+        lineEn.setPadding(0, dp(5), 0, 0);
+        card.addView(lineEn);
+
+        TextView lineAr = new TextView(activity);
+        lineAr.setText(ar);
+        lineAr.setTextColor(0xBFFFFFFF);
+        lineAr.setTextSize(10);
+        card.addView(lineAr);
+
+        RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
+                dp(280), ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.addRule(RelativeLayout.CENTER_HORIZONTAL);
+        params.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+        // Under an alliance offer if one is showing.
+        View above = offerCard != null ? offerCard : requestCard;
+        params.topMargin = above != null ? dp(24) + above.getHeight() : dp(16);
+        parent.addView(card, params);
+        card.bringToFront();
+        card.setAlpha(0f);
+        card.setScaleX(0.9f);
+        card.setScaleY(0.9f);
+        card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).start();
+        card.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        alertCard = card;
+        handler.postDelayed(hideAlert, 6000);
+    }
+
+    private static void appendName(android.text.SpannableStringBuilder out, String name, int color) {
+        int start = out.length();
+        out.append(name.isEmpty() ? "?" : name);
+        out.setSpan(new ForegroundColorSpan(color), start, out.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, out.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Requests (live diplomacy): help, money, a paid truce
+
+    /**
+     * The engine's pending request to the player (kind 0 takes the card down): an ally asking for
+     * help against `target` or for money, or an enemy paying for a truce. Accept / Reject.
+     */
+    void showRequest(int kind, String name, int color, String target, int targetColor, int amount) {
+        if (requestCard != null) {
+            parent.removeView(requestCard);
+            requestCard = null;
+        }
+        if (kind == 0 || !engineVisible) {
+            return;
+        }
+        color |= 0xFF000000;
+        targetColor |= 0xFF000000;
+        String money = String.format(java.util.Locale.US, "%,d", amount);
+
+        android.text.SpannableStringBuilder en = new android.text.SpannableStringBuilder();
+        android.text.SpannableStringBuilder ar = new android.text.SpannableStringBuilder();
+        final String titleEn;
+        final String titleAr;
+        switch (kind) {
+            case REQUEST_HELP:
+                titleEn = "ASKS FOR HELP";
+                titleAr = "طلب مساعدة";
+                en.append("Destroy 5 units or buildings of ");
+                appendName(en, target, targetColor);
+                en.append(" within 6 minutes");
+                ar.append("دمّر 5 وحدات أو مبانٍ لـ");
+                appendName(ar, target, targetColor);
+                ar.append(" خلال 6 دقائق");
+                break;
+            case REQUEST_MONEY:
+                titleEn = "ASKS FOR MONEY";
+                titleAr = "طلب مال";
+                en.append("Give " + money + " from your funds");
+                ar.append("أعطه " + money + " من مالك");
+                break;
+            case REQUEST_TRUCE:
+                titleEn = "OFFERS A TRUCE";
+                titleAr = "عرض هدنة";
+                en.append("Pays you " + money + " to stop the war");
+                ar.append("يدفع لك " + money + " مقابل وقف الحرب");
+                break;
+            default:
+                return;
+        }
+
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        GradientDrawable panel = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] { 0xF21B2230, 0xF20E131B });
+        panel.setCornerRadius(dp(16));
+        panel.setStroke(dp(1.5f), color);
+        card.setBackground(panel);
+        card.setElevation(dp(14));
+        card.setClickable(true);
+
+        TextView who = new TextView(activity);
+        android.text.SpannableStringBuilder head = new android.text.SpannableStringBuilder();
+        appendName(head, name, color);
+        head.append("  ·  " + titleEn + "  ·  " + titleAr);
+        who.setText(head);
+        who.setTextColor(0xE6FFFFFF);
+        who.setTextSize(12);
+        card.addView(who);
+
+        TextView lineEn = new TextView(activity);
+        lineEn.setText(en);
+        lineEn.setTextColor(0xE6FFFFFF);
+        lineEn.setTextSize(11);
+        lineEn.setPadding(0, dp(6), 0, 0);
+        card.addView(lineEn);
+        TextView lineAr = new TextView(activity);
+        lineAr.setText(ar);
+        lineAr.setTextColor(0xBFFFFFFF);
+        lineAr.setTextSize(10);
+        lineAr.setPadding(0, 0, 0, dp(10));
+        card.addView(lineAr);
+
+        LinearLayout buttons = new LinearLayout(activity);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        TextView accept = relationButton("Accept", "قبول", 0xFF22C55E, true);
+        TextView reject = relationButton("Reject", "رفض", 0xFFEF4444, true);
+        LinearLayout.LayoutParams acceptParams = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        acceptParams.rightMargin = dp(8);
+        buttons.addView(accept, acceptParams);
+        buttons.addView(reject, new LinearLayout.LayoutParams(0, dp(38), 1f));
+        card.addView(buttons);
+        accept.setOnClickListener(v -> answerRequest(true));
+        reject.setOnClickListener(v -> answerRequest(false));
+
+        RelativeLayout.LayoutParams params = new RelativeLayout.LayoutParams(
+                dp(270), ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.addRule(RelativeLayout.CENTER_HORIZONTAL);
+        params.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+        params.topMargin = dp(16);
+        parent.addView(card, params);
+        card.bringToFront();
+        card.setAlpha(0f);
+        card.setTranslationY(-dp(20));
+        card.animate().alpha(1f).translationY(0f).setDuration(220).start();
+        card.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        requestCard = card;
+    }
+
+    private void answerRequest(boolean accept) {
+        if (activity instanceof GeneralsZHActivity) {
+            ((GeneralsZHActivity) activity).sendCheatOverlayCommand(accept ? REQUEST_ACCEPT : REQUEST_REJECT);
+        }
+        if (requestCard != null) {
+            parent.removeView(requestCard);
+            requestCard = null;
+        }
+        handler.postDelayed(this::requestPlayers, 600);
+    }
+
+    private void answerOffer(boolean accept) {
+        if (activity instanceof GeneralsZHActivity) {
+            ((GeneralsZHActivity) activity).sendCheatOverlayCommand(accept ? OFFER_ACCEPT : OFFER_REJECT);
+        }
+        if (offerCard != null) {
+            parent.removeView(offerCard);
+            offerCard = null;
+        }
+        handler.postDelayed(this::requestPlayers, 600);
     }
 
     private View sideChip(Side side, boolean selected) {
@@ -857,7 +1343,138 @@ final class CheatOverlayView {
         } else {
             ally.setOnClickListener(v -> setRelation(a, b, true, enemy, ally));
         }
-        return row;
+
+        Integer opinion = opinions.get(side.index);
+        if (!liveDiplomacy || opinion == null) {
+            return row;
+        }
+
+        // Live diplomacy: the relationship meter, gifts, and buying a war from an ally.
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(row.getBackground());
+        row.setBackground(null);
+        row.setPadding(dp(8), dp(5), dp(6), dp(2));
+        card.addView(row);
+        card.addView(opinionBar(opinion));
+
+        LinearLayout actions = new LinearLayout(activity);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setPadding(dp(8), dp(2), dp(8), dp(6));
+        TextView giftSmall = relationButton("Gift 1,000", "هدية", 0xFF38BDF8, false);
+        TextView giftBig = relationButton("Gift 5,000", "هدية", 0xFF38BDF8, false);
+        actions.addView(giftSmall, new LinearLayout.LayoutParams(0, dp(30), 1f));
+        LinearLayout.LayoutParams bigParams = new LinearLayout.LayoutParams(0, dp(30), 1f);
+        bigParams.leftMargin = dp(4);
+        actions.addView(giftBig, bigParams);
+        giftSmall.setOnClickListener(v -> sendAndRefresh(GIFT_BASE + side.index * 2));
+        giftBig.setOnClickListener(v -> sendAndRefresh(GIFT_BASE + side.index * 2 + 1));
+        if (relation == ALLIES) {
+            TextView war = relationButton("War on…", "حرب على…", 0xFFA855F7, bribeChooserFor == side.index);
+            LinearLayout.LayoutParams warParams = new LinearLayout.LayoutParams(0, dp(30), 1f);
+            warParams.leftMargin = dp(4);
+            actions.addView(war, warParams);
+            war.setOnClickListener(v -> {
+                wakeUp();
+                bribeChooserFor = bribeChooserFor == side.index ? -1 : side.index;
+                rebuildDiplomacy();
+            });
+        }
+        card.addView(actions);
+
+        if (relation == ALLIES && bribeChooserFor == side.index) {
+            card.addView(bribeChooser(side, opinion));
+        }
+        return card;
+    }
+
+    /** "Relations 72%" and a bar: red under 50 (an ally leaves), amber, green over 80 (offers an alliance). */
+    private View opinionBar(int opinion) {
+        int color = opinion < OPINION_BREAK ? 0xFFEF4444 : opinion > OPINION_OFFER ? 0xFF22C55E : 0xFFFBBF24;
+        LinearLayout line = new LinearLayout(activity);
+        line.setOrientation(LinearLayout.HORIZONTAL);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.setPadding(dp(8), dp(2), dp(8), dp(4));
+
+        TextView label = new TextView(activity);
+        label.setText("العلاقة " + opinion + "%");
+        label.setTextColor(color);
+        label.setTextSize(8);
+        LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(dp(62), ViewGroup.LayoutParams.WRAP_CONTENT);
+        line.addView(label, labelParams);
+
+        LinearLayout track = new LinearLayout(activity);
+        track.setOrientation(LinearLayout.HORIZONTAL);
+        GradientDrawable trackShape = new GradientDrawable();
+        trackShape.setColor(0x26FFFFFF);
+        trackShape.setCornerRadius(dp(3));
+        track.setBackground(trackShape);
+        View fill = new View(activity);
+        GradientDrawable fillShape = new GradientDrawable();
+        fillShape.setColor(color);
+        fillShape.setCornerRadius(dp(3));
+        fill.setBackground(fillShape);
+        track.addView(fill, new LinearLayout.LayoutParams(0, dp(6), Math.max(1, opinion)));
+        track.addView(new View(activity), new LinearLayout.LayoutParams(0, dp(6), Math.max(1, 100 - opinion)));
+        line.addView(track, new LinearLayout.LayoutParams(0, dp(6), 1f));
+        return line;
+    }
+
+    /** The sides an ally can be paid (5,000) to declare war on: not the player, not already its enemies. */
+    private View bribeChooser(Side ally, int opinion) {
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(8), 0, dp(8), dp(6));
+        TextView hint = new TextView(activity);
+        hint.setText(localizedCommand("Pay 5,000 to make it declare war on:",
+                "ادفع 5,000 ليعلن الحرب على:"));
+        hint.setTextColor(opinion >= BRIBE_MIN_OPINION ? 0x99FFFFFF : 0xFFEF4444);
+        hint.setTextSize(8);
+        box.addView(hint);
+        if (opinion < BRIBE_MIN_OPINION) {
+            TextView low = new TextView(activity);
+            low.setText(localizedCommand("Needs relations of 70% or more", "يحتاج علاقة 70% أو أكثر"));
+            low.setTextColor(0xFFEF4444);
+            low.setTextSize(8);
+            box.addView(low);
+        }
+        int count = 0;
+        for (Side target : sides) {
+            Integer r = relations.get(pairKey(ally.index, target.index));
+            if (target.local || target.index == ally.index || (r != null && r == ENEMIES)) {
+                continue;
+            }
+            TextView button = relationButton("", "", target.color, false);
+            button.setText("⚔  " + displayName(target) + "   ·   5,000");
+            button.setTextSize(9);
+            button.setTextColor(target.color);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(30));
+            params.topMargin = dp(4);
+            box.addView(button, params);
+            final int targetIndex = target.index;
+            button.setOnClickListener(v -> {
+                bribeChooserFor = -1;
+                sendAndRefresh(BRIBE_BASE + ally.index * 16 + targetIndex);
+            });
+            count++;
+        }
+        if (count == 0) {
+            TextView none = new TextView(activity);
+            none.setText(localizedCommand("Already at war with everyone", "في حرب مع الجميع"));
+            none.setTextColor(0x99FFFFFF);
+            none.setTextSize(8);
+            box.addView(none);
+        }
+        return box;
+    }
+
+    private void sendAndRefresh(int command) {
+        wakeUp();
+        if (activity instanceof GeneralsZHActivity) {
+            ((GeneralsZHActivity) activity).sendCheatOverlayCommand(command);
+        }
+        handler.postDelayed(this::requestPlayers, 600);
     }
 
     private void setRelation(int a, int b, boolean toAlly, TextView enemy, TextView ally) {
@@ -902,7 +1519,8 @@ final class CheatOverlayView {
     /** The round button's face: a blue gradient, or a warmer one while the menu is open. */
     private GradientDrawable buttonBackground(boolean open) {
         GradientDrawable face = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                open ? new int[] { 0xFFF97316, 0xFFDB2777 } : new int[] { 0xFF3B82F6, 0xFF6366F1 });
+                open ? new int[] { 0xFFF97316, 0xFFDB2777 }
+                     : diplomacy ? new int[] { 0xFFA855F7, 0xFFEC4899 } : new int[] { 0xFF3B82F6, 0xFF6366F1 });
         face.setShape(GradientDrawable.OVAL);
         face.setStroke(dp(1.5f), 0x66FFFFFF);
         return face;
@@ -913,7 +1531,7 @@ final class CheatOverlayView {
      * {@code body}; whether each section is open is kept in the preferences (closed by default).
      */
     private View sectionHeader(String english, String arabic, int accent, View body) {
-        final String prefKey = "section_open_" + english;
+        final String prefKey = (diplomacy ? "dip_" : "") + "section_open_" + english;
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);

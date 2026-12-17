@@ -678,6 +678,9 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 		{
 			if (!GXSinglePlayerCheat::allowedInLogic() || msg->getArgumentCount() < 1 || msgPlayer->getPlayerType() != PLAYER_HUMAN)
 				break;
+			// No cheats in live diplomacy (GXSinglePlayerCheat::isCheat); diplomacy itself goes on.
+			if (GXSinglePlayerCheat::liveDiplomacyRunning() && GXSinglePlayerCheat::isCheat(msg->getArgument(0)->integer))
+				break;
 			switch (msg->getArgument(0)->integer)
 			{
 				case GXSinglePlayerCheat::ADD_CASH:
@@ -709,6 +712,195 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 					}
 					break;
 				}
+				case GXSinglePlayerCheat::SET_LIVE_DIPLOMACY:
+				{
+					if (msg->getArgumentCount() >= 2)
+					{
+						GXSinglePlayerCheat::DiplomacyState &state = GXSinglePlayerCheat::diplomacyState();
+						// 0 off, 1 live (no cheats), 2 free: the same live rules with cheats allowed.
+						state.liveDiplomacy = msg->getArgument(1)->integer != 0;
+						state.liveCheats = msg->getArgument(1)->integer == 2;
+						state.nextLiveCheckFrame = getFrame() + 20 * LOGICFRAMES_PER_SECOND;
+						if (!state.liveDiplomacy)
+							state.offerFrom = 0;
+					}
+					break;
+				}
+				case GXSinglePlayerCheat::RESPOND_OFFER:
+				{
+					GXSinglePlayerCheat::DiplomacyState &state = GXSinglePlayerCheat::diplomacyState();
+					const Int from = state.offerFrom - 1;
+					state.offerFrom = 0;
+					if (msg->getArgumentCount() < 2 || from < 0 || from >= ThePlayerList->getPlayerCount())
+						break;
+					Player *offering = ThePlayerList->getNthPlayer(from);
+					if (!GXSinglePlayerCheat::isDiplomacySide(offering) || !GXSinglePlayerCheat::isDiplomacySide(msgPlayer))
+						break;
+					if (msg->getArgument(1)->integer != 0 && !GXSinglePlayerCheat::isBetrayed(from, msgPlayer->getPlayerIndex()))
+					{
+						GXSinglePlayerCheat::setSidesRelationship(msgPlayer, offering, ALLIES);
+						GXSinglePlayerCheat::opinionAfterDiplomacy(msgPlayer, offering, ALLIES);
+#if RTS_ZEROHOUR
+						for (Int n = 0; n < ThePlayerList->getPlayerCount(); ++n)
+						{
+							Player *player = ThePlayerList->getNthPlayer(n);
+							if (player != nullptr)
+								player->gxDiplomacyChanged(nullptr);
+						}
+						Player::gxReleaseAllianceTargets(msgPlayer, offering);
+#endif
+					}
+					else
+					{
+						state.offerCooldown[from] = getFrame() + 180 * LOGICFRAMES_PER_SECOND;
+						GXSinglePlayerCheat::changeOpinion(offering, msgPlayer, -(Int)GXSinglePlayerCheat::OPINION_REJECTED);
+					}
+					break;
+				}
+				// GeneralsX @feature Android port 17/12/2026 Live diplomacy: the answer to a request
+				// (DiplomacyRequest) -- help against an enemy, money, or a paid truce.
+				case GXSinglePlayerCheat::RESPOND_REQUEST:
+				{
+					GXSinglePlayerCheat::DiplomacyState &state = GXSinglePlayerCheat::diplomacyState();
+					const Int kind = state.requestKind;
+					state.requestKind = GXSinglePlayerCheat::REQUEST_NONE;
+					if (kind == GXSinglePlayerCheat::REQUEST_NONE || msg->getArgumentCount() < 2
+						|| state.requestFrom < 0 || state.requestFrom >= ThePlayerList->getPlayerCount())
+						break;
+					Player *asker = ThePlayerList->getNthPlayer(state.requestFrom);
+					if (!GXSinglePlayerCheat::isDiplomacySide(asker) || !GXSinglePlayerCheat::isDiplomacySide(msgPlayer))
+						break;
+					Bool accepted = msg->getArgument(1)->integer != 0;
+					const UnsignedInt amount = (UnsignedInt)state.requestAmount;
+
+					if (accepted && kind == GXSinglePlayerCheat::REQUEST_MONEY)
+					{
+						if (msgPlayer->getMoney()->countMoney() < amount)
+						{
+							if (TheInGameUI != nullptr)
+								TheInGameUI->messageNoFormat(UnicodeString(L"Diplomacy: not enough money to give"));
+							accepted = FALSE;
+						}
+						else
+						{
+							msgPlayer->getMoney()->withdraw(amount);
+							asker->getMoney()->deposit(amount, FALSE, FALSE);
+							GXSinglePlayerCheat::changeOpinion(asker, msgPlayer, GXSinglePlayerCheat::OPINION_MONEY_GIVEN);
+						}
+					}
+					else if (accepted && kind == GXSinglePlayerCheat::REQUEST_HELP)
+					{
+						state.helpFrom = state.requestFrom + 1;
+						state.helpTarget = state.requestTarget;
+						state.helpKills = 0;
+						state.helpDeadline = getFrame() + GXSinglePlayerCheat::HELP_SECONDS * LOGICFRAMES_PER_SECOND;
+					}
+					else if (accepted && kind == GXSinglePlayerCheat::REQUEST_TRUCE)
+					{
+						const UnsignedInt paid = asker->getMoney()->withdraw(amount, FALSE);
+						msgPlayer->getMoney()->deposit(paid, TRUE, FALSE);
+						GXSinglePlayerCheat::setSidesRelationship(asker, msgPlayer, NEUTRAL);
+						GXSinglePlayerCheat::changeOpinion(asker, msgPlayer, GXSinglePlayerCheat::OPINION_TRUCE_ACCEPTED);
+#if RTS_ZEROHOUR
+						for (Int n = 0; n < ThePlayerList->getPlayerCount(); ++n)
+						{
+							Player *player = ThePlayerList->getNthPlayer(n);
+							if (player != nullptr)
+								player->gxDiplomacyChanged(nullptr);
+						}
+						// Units still fighting each other stand down.
+						Player::gxReleaseAllianceTargets(asker, msgPlayer);
+#endif
+					}
+
+					if (!accepted)
+						GXSinglePlayerCheat::changeOpinion(asker, msgPlayer, -GXSinglePlayerCheat::requestRefusalCost(kind));
+					break;
+				}
+				// GeneralsX @feature Android port 17/12/2026 Live diplomacy: a gift of the sender's own
+				// money to a computer player raises its opinion of the sender.
+				case GXSinglePlayerCheat::GIFT:
+				{
+					if (msg->getArgumentCount() < 3)
+						break;
+					const Int index = msg->getArgument(1)->integer;
+					const Int amount = msg->getArgument(2)->integer;
+					if (index < 0 || index >= ThePlayerList->getPlayerCount() || amount <= 0 || amount > 100000)
+						break;
+					Player *receiver = ThePlayerList->getNthPlayer(index);
+					if (!GXSinglePlayerCheat::isDiplomacySide(receiver) || receiver == msgPlayer
+						|| receiver->getPlayerType() != PLAYER_COMPUTER)
+						break;
+					if (msgPlayer->getMoney()->countMoney() < (UnsignedInt)amount)
+					{
+						if (TheInGameUI != nullptr)
+							TheInGameUI->messageNoFormat(UnicodeString(L"Diplomacy: not enough money for this gift"));
+						break;
+					}
+					msgPlayer->getMoney()->withdraw((UnsignedInt)amount);
+					receiver->getMoney()->deposit((UnsignedInt)amount, FALSE, FALSE);
+					GXSinglePlayerCheat::changeOpinion(receiver, msgPlayer,
+						amount * GXSinglePlayerCheat::OPINION_PER_1000_GIFT / 1000);
+					if (TheInGameUI != nullptr)
+					{
+						UnicodeString text(L"Diplomacy: gift sent to ");
+						text.concat(receiver->getPlayerDisplayName());
+						UnicodeString value;
+						value.format(L" (relations %d%%)", (int)GXSinglePlayerCheat::opinionOf(receiver, msgPlayer));
+						text.concat(value);
+						TheInGameUI->messageNoFormat(text);
+					}
+					break;
+				}
+				// Live diplomacy: pay a computer ally to declare war on another side. It refuses if
+				// its opinion of the sender is under BRIBE_MIN_OPINION.
+				case GXSinglePlayerCheat::BRIBE_WAR:
+				{
+					if (msg->getArgumentCount() < 3)
+						break;
+					const Int allyIndex = msg->getArgument(1)->integer;
+					const Int targetIndex = msg->getArgument(2)->integer;
+					const Int count = ThePlayerList->getPlayerCount();
+					if (allyIndex < 0 || allyIndex >= count || targetIndex < 0 || targetIndex >= count || allyIndex == targetIndex)
+						break;
+					Player *ally = ThePlayerList->getNthPlayer(allyIndex);
+					Player *target = ThePlayerList->getNthPlayer(targetIndex);
+					if (!GXSinglePlayerCheat::isDiplomacySide(ally) || !GXSinglePlayerCheat::isDiplomacySide(target)
+						|| ally->getPlayerType() != PLAYER_COMPUTER || target == msgPlayer
+						|| ally->getRelationship(msgPlayer->getDefaultTeam()) != ALLIES
+						|| ally->getRelationship(target->getDefaultTeam()) == ENEMIES)
+						break;
+					if (GXSinglePlayerCheat::opinionOf(ally, msgPlayer) < GXSinglePlayerCheat::BRIBE_MIN_OPINION)
+					{
+						if (TheInGameUI != nullptr)
+						{
+							UnicodeString text(L"Diplomacy: ");
+							text.concat(ally->getPlayerDisplayName());
+							text.concat(L" refuses: relations must be 70% or more");
+							TheInGameUI->messageNoFormat(text);
+						}
+						break;
+					}
+					if (msgPlayer->getMoney()->countMoney() < (UnsignedInt)GXSinglePlayerCheat::BRIBE_COST)
+					{
+						if (TheInGameUI != nullptr)
+							TheInGameUI->messageNoFormat(UnicodeString(L"Diplomacy: not enough money (5,000 needed)"));
+						break;
+					}
+					msgPlayer->getMoney()->withdraw(GXSinglePlayerCheat::BRIBE_COST);
+					ally->getMoney()->deposit(GXSinglePlayerCheat::BRIBE_COST, FALSE, FALSE);
+					GXSinglePlayerCheat::setSidesRelationship(ally, target, ENEMIES);
+#if RTS_ZEROHOUR
+					for (Int n = 0; n < count; ++n)
+					{
+						Player *player = ThePlayerList->getNthPlayer(n);
+						if (player != nullptr)
+							player->gxDiplomacyChanged(player == ally ? target : player == target ? ally : nullptr);
+					}
+#endif
+					GXSinglePlayerCheat::noteEvent(GXSinglePlayerCheat::EVENT_WAR_BOUGHT, ally, target);
+					break;
+				}
 				case GXSinglePlayerCheat::SET_LAST_MAN_STANDING:
 				{
 					if (msg->getArgumentCount() >= 2)
@@ -734,8 +926,67 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 					// A betrayal is final: those two sides stay enemies.
 					if (relation == ALLIES && GXSinglePlayerCheat::isBetrayed(indexA, indexB))
 						break;
-					sideA->setPlayerRelationship(sideB, (Relationship)relation);
-					sideB->setPlayerRelationship(sideA, (Relationship)relation);
+					// GeneralsX @feature Android port 17/12/2026 With live diplomacy on, the matrix obeys the
+					// relationship meter: only a human-computer pair can be changed by hand (computer
+					// players' wars between themselves are bought, BRIBE_WAR); declaring war is always
+					// possible, but a computer player whose opinion of the human is under OPINION_BREAK
+					// turns an alliance down. With it off, the matrix is the free cheat it was.
+					Player *liveHuman = nullptr;
+					Player *liveComputer = nullptr;
+					if (sideA->getPlayerType() == PLAYER_HUMAN && sideB->getPlayerType() == PLAYER_COMPUTER)
+					{
+						liveHuman = sideA;
+						liveComputer = sideB;
+					}
+					else if (sideB->getPlayerType() == PLAYER_HUMAN && sideA->getPlayerType() == PLAYER_COMPUTER)
+					{
+						liveHuman = sideB;
+						liveComputer = sideA;
+					}
+					if (GXSinglePlayerCheat::diplomacyState().liveDiplomacy)
+					{
+						if (liveHuman == nullptr)
+							break;
+						if (relation == ALLIES
+							&& GXSinglePlayerCheat::opinionOf(liveComputer, liveHuman) < GXSinglePlayerCheat::OPINION_BREAK)
+						{
+							if (TheInGameUI != nullptr)
+							{
+								UnicodeString text(L"Diplomacy: ");
+								text.concat(liveComputer->getPlayerDisplayName());
+								UnicodeString value;
+								value.format(L" refuses an alliance (relations %d%%, 50%% needed)",
+									(int)GXSinglePlayerCheat::opinionOf(liveComputer, liveHuman));
+								text.concat(value);
+								TheInGameUI->messageNoFormat(text);
+							}
+							break;
+						}
+					}
+					GXSinglePlayerCheat::setSidesRelationship(sideA, sideB, (Relationship)relation);
+					if (liveHuman != nullptr)
+					{
+						if (!GXSinglePlayerCheat::diplomacyState().liveDiplomacy)
+						{
+							// The meter follows a change made in free mode, for when live diplomacy starts.
+							GXSinglePlayerCheat::setOpinion(liveComputer, liveHuman, relation == ALLIES
+								? GXSinglePlayerCheat::OPINION_START_ALLY : GXSinglePlayerCheat::OPINION_START_ENEMY);
+						}
+						else if (relation == ENEMIES
+							&& GXSinglePlayerCheat::opinionOf(liveComputer, liveHuman) > GXSinglePlayerCheat::OPINION_START_ENEMY)
+						{
+							// Being declared war on is not forgotten quickly.
+							GXSinglePlayerCheat::setOpinion(liveComputer, liveHuman, GXSinglePlayerCheat::OPINION_START_ENEMY);
+						}
+						GXSinglePlayerCheat::opinionAfterDiplomacy(liveHuman, liveComputer, (Relationship)relation);
+						if (GXSinglePlayerCheat::diplomacyState().liveDiplomacy && TheInGameUI != nullptr)
+						{
+							UnicodeString text(L"Diplomacy: ");
+							text.concat(liveComputer->getPlayerDisplayName());
+							text.concat(relation == ALLIES ? L" accepts the alliance" : L" is now your enemy");
+							TheInGameUI->messageNoFormat(text);
+						}
+					}
 
 #if RTS_ZEROHOUR
 					// Computer players re-pick their target: two sides made enemies turn on each other
@@ -750,6 +1001,9 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 							preferred = player == sideA ? sideB : player == sideB ? sideA : nullptr;
 						player->gxDiplomacyChanged(preferred);
 					}
+					// Units still fighting the new ally, or a wave idle in its base, get new orders.
+					if (relation == ALLIES)
+						Player::gxReleaseAllianceTargets(sideA, sideB);
 #endif
 					break;
 				}

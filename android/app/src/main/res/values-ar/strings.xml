@@ -521,9 +521,24 @@
     <string name="setup_switch_subtitles">عرض الترجمة النصية</string>
     <string name="setup_switch_subtitles_desc">نص ما يُقال في المهمات وفي تحدي الجنرالات: الاتصالات اللاسلكية وتهكمات الجنرالات. هذه النصوص موجودة في اللعبة لكنها لم تُعرض قط. يسري عند التشغيل التالي للعبة. مفعّل افتراضيًا إذا كان نص اللعبة بلغة مثبّتة لديك.</string>
     <string name="setup_switch_cheat_button">إظهار زر الغش</string>
-    <string name="setup_switch_cheat_button_desc">زر GX العائم في معارك Zero Hour الفردية والحملة (لا يظهر في اللعب الجماعي). أثناء اللعب، الضغط المطوّل عليه أو \"إخفاء الزر\" في قائمته يحوّله إلى لسان رفيع على حافة الشاشة؛ انقر اللسان لإعادته.</string>
+    <string name="setup_switch_cheat_button_desc">زر GX العائم في المعارك الفردية والحملة للعبتين (لا يظهر في اللعب الجماعي)؛ في Generals يقدّم المال ونقطة الجنرال والبناء الفوري وكشف الخريطة. أثناء اللعب، الضغط المطوّل عليه أو \"إخفاء الزر\" في قائمته يحوّله إلى لسان رفيع على حافة الشاشة؛ انقر اللسان لإعادته.</string>
     <string name="about_modified_by">نسخة معدّلة بواسطة Mohammad Alwadi (قائمة الغش، الدبلوماسية، وإصلاحات المودات واللعب)، مبنية على GeneralsZH-Android-Port من MYSOREZ والمشاريع المذكورة في ملف README الخاص به. ليست النسخة الرسمية. كود المحرك مرخّص بـ GPL v3.</string>
     <string name="modifier_support_title">ادعم معدّل هذه النسخة</string>
     <string name="modifier_support_body">قائمة الغش والدبلوماسية والإصلاحات في هذه النسخة من عمل Mohammad Alwadi. إذا أردت شكره، يمكنك إرسال هدية عبر PayPal. الأمر اختياري تماماً: التطبيق مجاني، وتحتاج نسختك الخاصة من اللعبة. لدعم نسخة أندرويد الأصلية، انظر البطاقة التالية.</string>
     <string name="modifier_support_paypal">أرسل هدية عبر PayPal</string>
+    <string name="diplomacy_title">الدبلوماسية (معارك Zero Hour)</string>
+    <string name="diplomacy_mode_off">معطّلة</string>
+    <string name="diplomacy_mode_live">حية</string>
+    <string name="diplomacy_mode_free">حرة (غش)</string>
+    <string name="diplomacy_mode_off_desc">اللعبة الأصلية: التحالفات تبقى كما حُددت قبل المباراة. زر الغش يتبع مفتاحه الخاص.</string>
+    <string name="diplomacy_mode_live_desc">لعب بلا غش: زر الغش يختفي وكل غش يُرفض. لكل جنرال من الكمبيوتر علاقة بك من 0 إلى 100%. الهدايا ومحاربة أعدائه وتحالفاتك تغيّرها؛ فوق 80% يعرض عليك التحالف، والحليف تحت 50% يتركك، ويطلبون منك المساعدة أو المال أو الهدنة. زر الدبلوماسية في المباراة يعرض كل ذلك. تبدأ بعد خمس دقائق.</string>
+    <string name="diplomacy_mode_free_desc">الدبلوماسية الحية نفسها، بعدّادات العلاقة والعروض والطلبات والقواعد ذاتها، مع السماح بالغش: زر واحد يجمع الغش والدبلوماسية. تبدأ بعد خمس دقائق.</string>
+    <string name="diplomacy_last_side">حتى آخر لاعب</string>
+    <string name="diplomacy_last_side_desc">يفوز آخر طرف يبقى فقط: يجب أن يسقط الحلفاء أيضاً. مفعّل دائماً مع الدبلوماسية الحية.</string>
+    <!-- Mohammad Alwadi 17/12/2026 AppUpdateChecker -->
+    <string name="alwadi_update_title">يتوفر إصدار جديد من نسخة الوادي</string>
+    <string name="alwadi_update_message">الإصدار %1$s متوفر (لديك %2$s). نزّل ملف APK من صفحة الإصدار وثبّته فوق هذه النسخة؛ ملفات الحفظ والإعدادات تبقى كما هي.</string>
+    <string name="alwadi_update_download">تنزيل</string>
+    <string name="alwadi_update_skip">تخطَّ هذا الإصدار</string>
+    <string name="alwadi_update_later">لاحقاً</string>
 </resources>

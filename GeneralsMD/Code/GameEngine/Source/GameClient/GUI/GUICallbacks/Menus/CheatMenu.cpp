@@ -116,7 +116,7 @@ namespace
 
 	void sendCheat(Int cheat)
 	{
-		if (!GXSinglePlayerCheat::menuAvailable() || !TheMessageStream)
+		if (!GXSinglePlayerCheat::cheatsAllowed() || !TheMessageStream)
 			return;
 		GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_GX_SINGLE_PLAYER_CHEAT);
 		msg->appendIntegerArgument(cheat);
@@ -177,7 +177,7 @@ UnicodeString CheatMenuButtonLabel()
 
 Bool CheatMenuAvailable()
 {
-	return GXSinglePlayerCheat::menuAvailable();
+	return GXSinglePlayerCheat::cheatsAllowed();
 }
 
 void CloseCheatMenu()

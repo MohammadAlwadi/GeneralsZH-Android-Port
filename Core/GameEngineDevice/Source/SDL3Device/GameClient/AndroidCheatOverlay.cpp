@@ -14,10 +14,21 @@
 
 #include <SDL3/SDL_system.h>
 #include <jni.h>
+#include <atomic>
+
+namespace
+{
+        // Mohammad Alwadi 17/12/2026 The launcher's diplomacy choice (DiplomacySettings.java), handed
+        // over by GeneralsZHActivity before the game runs: 0 off, 1 live, 2 free; and "last side
+        // standing". Applied at the start of every Zero Hour skirmish match (applyMatchSettings).
+        std::atomic<int> s_diplomacyMode(0);
+        std::atomic<bool> s_lastSideStanding(false);
+}
 
 #if defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
 
 #include "Common/MessageStream.h"
+#include "GameClient/InGameUI.h"
 #include "GameLogic/GameLogic.h"
 #if defined(RTS_ZEROHOUR)
 #include "Common/Player.h"
@@ -26,6 +37,8 @@
 #include "GameClient/InGameUI.h"
 #include "GameLogic/GXSinglePlayerCheat.h"
 #include "GameLogic/Object.h"
+#else
+#include "GameLogic/GXSinglePlayerCheat.h"
 #endif
 
 #include <mutex>
@@ -70,6 +83,36 @@ namespace
                 return called;
         }
 
+        // GeneralsX @feature Android port 17/12/2026 The see-through "deselect" button on the right of
+        // the screen (GeneralsZHActivity): shown during a match, either game, multiplayer included --
+        // it is not a cheat, only what tapping empty ground does. DESELECT_COMMAND clears the
+        // selection the same way the game does (InGameUI::deselectAllDrawables posts it to the logic).
+        const int DESELECT_COMMAND = 107;
+        bool s_deselectKnown = false;
+        bool s_deselectVisible = false;
+
+        void updateDeselectVisibility()
+        {
+                const bool visible = TheGameLogic != nullptr && TheGameLogic->isInGame()
+                        && !TheGameLogic->isInShellGame() && !TheGameLogic->isInReplayGame();
+                if (s_deselectKnown && visible == s_deselectVisible)
+                        return;
+                jvalue args[1];
+                args[0].z = visible ? JNI_TRUE : JNI_FALSE;
+                if (callActivity("setDeselectButtonVisible", "(Z)V", args))
+                {
+                        s_deselectKnown = true;
+                        s_deselectVisible = visible;
+                }
+        }
+
+        void deselectAll()
+        {
+                if (TheInGameUI != nullptr && TheGameLogic != nullptr && TheGameLogic->isInGame()
+                        && !TheGameLogic->isInShellGame())
+                        TheInGameUI->deselectAllDrawables();
+        }
+
         void updateVisibility()
         {
                 // Keep the overlay available in Shell and non-multiplayer modes.
@@ -106,6 +149,18 @@ namespace
         const int PLAYERS_REQUEST = 100;
         const int LAST_MAN_STANDING_OFF = 101;
         const int LAST_MAN_STANDING_ON = 102;
+        const int OFFER_ACCEPT = 103;
+        const int OFFER_REJECT = 104;
+        const int LIVE_DIPLOMACY_OFF = 105;
+        const int LIVE_DIPLOMACY_ON = 106;
+        const int REQUEST_ACCEPT = 108;
+        const int REQUEST_REJECT = 109;
+        // Live diplomacy: GIFT_BASE + index * 2 + (big ? 1 : 0) gives 1,000 or 5,000;
+        // BRIBE_BASE + ally * MAX_PLAYER_COUNT + target pays ally to declare war on target.
+        const int GIFT_BASE = 1000;
+        const int GIFT_END = GIFT_BASE + MAX_PLAYER_COUNT * 2;
+        const int BRIBE_BASE = 1100;
+        const int BRIBE_END = BRIBE_BASE + MAX_PLAYER_COUNT * MAX_PLAYER_COUNT;
         const int DIPLOMACY_BASE = 200;
         const int DIPLOMACY_END = DIPLOMACY_BASE + MAX_PLAYER_COUNT * MAX_PLAYER_COUNT * 2;
 
@@ -187,8 +242,22 @@ namespace
                                         appendAscii(payload, line);
                                 }
                         }
-                        snprintf(line, sizeof(line), "L\t%d\n",
-                                GXSinglePlayerCheat::diplomacyState().lastManStanding ? 1 : 0);
+                        // "O<TAB>index<TAB>opinion": each computer player's opinion of the local player,
+                        // the relationship meter, sent while live diplomacy is on.
+                        if (GXSinglePlayerCheat::diplomacyState().liveDiplomacy)
+                        {
+                                for (size_t i = 0; i < sides.size(); ++i)
+                                {
+                                        if (sides[i] == local || sides[i]->getPlayerType() != PLAYER_COMPUTER)
+                                                continue;
+                                        snprintf(line, sizeof(line), "O\t%d\t%d\n", (int)sides[i]->getPlayerIndex(),
+                                                (int)GXSinglePlayerCheat::opinionOf(sides[i], local));
+                                        appendAscii(payload, line);
+                                }
+                        }
+                        snprintf(line, sizeof(line), "L\t%d\nD\t%d\n",
+                                GXSinglePlayerCheat::diplomacyState().lastManStanding ? 1 : 0,
+                                GXSinglePlayerCheat::diplomacyState().liveDiplomacy ? 1 : 0);
                         appendAscii(payload, line);
                 }
 
@@ -233,6 +302,8 @@ namespace
                 msg->appendIntegerArgument(indexB);
                 msg->appendIntegerArgument(ally ? ALLIES : ENEMIES);
 
+                if (GXSinglePlayerCheat::diplomacyState().liveDiplomacy)
+                        return;
                 UnicodeString text(L"Diplomacy: ");
                 text.concat(sideA->getPlayerDisplayName());
                 text.concat(L" and ");
@@ -253,6 +324,261 @@ namespace
                                : L"Last side standing is OFF: an alliance can win together");
         }
 
+        void setLiveDiplomacy(bool on)
+        {
+                if (!GXSinglePlayerCheat::menuAvailable() || TheMessageStream == nullptr)
+                        return;
+                GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_GX_SINGLE_PLAYER_CHEAT);
+                msg->appendIntegerArgument(GXSinglePlayerCheat::SET_LIVE_DIPLOMACY);
+                msg->appendIntegerArgument(on ? 1 : 0);
+                showMessage(on ? L"Live diplomacy is ON: computer generals make and break alliances"
+                               : L"Live diplomacy is OFF");
+        }
+
+        void respondToOffer(bool accept)
+        {
+                if (!GXSinglePlayerCheat::menuAvailable() || TheMessageStream == nullptr || ThePlayerList == nullptr)
+                        return;
+                const Int from = GXSinglePlayerCheat::diplomacyState().offerFrom - 1;
+                if (from < 0 || from >= ThePlayerList->getPlayerCount())
+                        return;
+                Player *offering = ThePlayerList->getNthPlayer(from);
+                GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_GX_SINGLE_PLAYER_CHEAT);
+                msg->appendIntegerArgument(GXSinglePlayerCheat::RESPOND_OFFER);
+                msg->appendIntegerArgument(accept ? 1 : 0);
+                if (offering != nullptr && TheInGameUI != nullptr)
+                {
+                        UnicodeString text(L"Diplomacy: ");
+                        text.concat(offering->getPlayerDisplayName());
+                        text.concat(accept ? L" is now your ally" : L" was turned away");
+                        TheInGameUI->messageNoFormat(text);
+                }
+        }
+
+        // The alliance offer the logic made (live diplomacy) shown or taken down in the overlay:
+        // setDiplomacyOffer(index, name, colour), index -1 for none.
+        Int s_shownOffer = 0;
+
+        void syncOffer()
+        {
+                Int offer = GXSinglePlayerCheat::diplomacyState().offerFrom;
+                if (TheGameLogic == nullptr || !TheGameLogic->isInGame() || ThePlayerList == nullptr)
+                        offer = 0;
+                if (offer == s_shownOffer)
+                        return;
+
+                Player *offering = (offer > 0 && offer - 1 < ThePlayerList->getPlayerCount())
+                        ? ThePlayerList->getNthPlayer(offer - 1) : nullptr;
+                std::vector<jchar> name;
+                if (offering != nullptr)
+                        appendWide(name, offering->getPlayerDisplayName().str());
+
+                JNIEnv* jni = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+                if (jni == nullptr)
+                        return;
+                const jchar none = 0;
+                jstring text = jni->NewString(name.empty() ? &none : &name[0], (jsize)name.size());
+                if (text == nullptr)
+                {
+                        jni->ExceptionClear();
+                        return;
+                }
+                jvalue args[3];
+                args[0].i = offering != nullptr ? offer - 1 : -1;
+                args[1].l = text;
+                args[2].i = offering != nullptr ? (jint)offering->getPlayerColor() : 0;
+                if (callActivity("setDiplomacyOffer", "(ILjava/lang/String;I)V", args))
+                        s_shownOffer = offering != nullptr ? offer : 0;
+                jni->DeleteLocalRef(text);
+        }
+
+        // The diplomacy event the logic noted last (GXSinglePlayerCheat::noteEvent), shown as a warning
+        // banner: showDiplomacyAlert(kind, A's name, A's colour, B's name, B's colour, C's name, C's colour).
+        UnsignedInt s_shownEvent = 0;
+
+        jstring nameOf(JNIEnv *jni, Int index, jint *color)
+        {
+                std::vector<jchar> name;
+                *color = 0;
+                Player *player = (ThePlayerList != nullptr && index >= 0 && index < ThePlayerList->getPlayerCount())
+                        ? ThePlayerList->getNthPlayer(index) : nullptr;
+                if (player != nullptr)
+                {
+                        appendWide(name, player->getPlayerDisplayName().str());
+                        *color = (jint)player->getPlayerColor();
+                }
+                const jchar none = 0;
+                return jni->NewString(name.empty() ? &none : &name[0], (jsize)name.size());
+        }
+
+        void syncEvents()
+        {
+                const GXSinglePlayerCheat::DiplomacyState &state = GXSinglePlayerCheat::diplomacyState();
+                if (state.eventSerial < s_shownEvent)
+                        s_shownEvent = state.eventSerial;	// a new match cleared the state
+                if (state.eventSerial == s_shownEvent)
+                        return;
+                s_shownEvent = state.eventSerial;
+                if (TheGameLogic == nullptr || !TheGameLogic->isInGame())
+                        return;
+
+                JNIEnv* jni = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+                if (jni == nullptr)
+                        return;
+                jint colorA, colorB, colorC;
+                jstring a = nameOf(jni, state.eventA, &colorA);
+                jstring b = nameOf(jni, state.eventB, &colorB);
+                jstring c = nameOf(jni, state.eventC, &colorC);
+                if (a != nullptr && b != nullptr && c != nullptr)
+                {
+                        jvalue args[7];
+                        args[0].i = state.eventKind;
+                        args[1].l = a;
+                        args[2].i = colorA;
+                        args[3].l = b;
+                        args[4].i = colorB;
+                        args[5].l = c;
+                        args[6].i = colorC;
+                        callActivity("showDiplomacyAlert",
+                                "(ILjava/lang/String;ILjava/lang/String;ILjava/lang/String;I)V", args);
+                }
+                else
+                {
+                        jni->ExceptionClear();
+                }
+                if (a != nullptr) jni->DeleteLocalRef(a);
+                if (b != nullptr) jni->DeleteLocalRef(b);
+                if (c != nullptr) jni->DeleteLocalRef(c);
+        }
+
+        void sendGift(int index, int amount)
+        {
+                if (!GXSinglePlayerCheat::menuAvailable() || TheMessageStream == nullptr)
+                        return;
+                GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_GX_SINGLE_PLAYER_CHEAT);
+                msg->appendIntegerArgument(GXSinglePlayerCheat::GIFT);
+                msg->appendIntegerArgument(index);
+                msg->appendIntegerArgument(amount);
+        }
+
+        void sendBribe(int ally, int target)
+        {
+                if (!GXSinglePlayerCheat::menuAvailable() || TheMessageStream == nullptr)
+                        return;
+                GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_GX_SINGLE_PLAYER_CHEAT);
+                msg->appendIntegerArgument(GXSinglePlayerCheat::BRIBE_WAR);
+                msg->appendIntegerArgument(ally);
+                msg->appendIntegerArgument(target);
+        }
+
+        // The launcher's diplomacy choice, sent as logic messages once a skirmish match is really
+        // running -- so the match's replay carries them as well. Sent again every two seconds until
+        // the logic shows it applied: a message sent while the map was still loading was lost (the
+        // command list is cleared when the match starts), and live diplomacy never came on.
+        UnsignedInt s_lastSettingsFrame = 0;
+        bool s_settingsSentThisMatch = false;
+
+        void applyMatchSettings()
+        {
+                const bool inMatch = TheGameLogic != nullptr && TheGameLogic->isInGame()
+                        && !TheGameLogic->isInShellGame() && TheGameLogic->isInSkirmishGame()
+                        && !TheGameLogic->isInReplayGame();
+                if (!inMatch)
+                {
+                        s_settingsSentThisMatch = false;
+                        return;
+                }
+                if (!GXSinglePlayerCheat::menuAvailable() || TheMessageStream == nullptr)
+                        return;
+
+                const UnsignedInt frame = TheGameLogic->getFrame();
+                if (frame < 2)
+                        return;	// still starting
+                if (s_settingsSentThisMatch && frame < s_lastSettingsFrame + 2 * LOGICFRAMES_PER_SECOND
+                        && frame >= s_lastSettingsFrame)
+                        return;	// wait for the last one to land
+
+                const GXSinglePlayerCheat::DiplomacyState &state = GXSinglePlayerCheat::diplomacyState();
+                // Live (1) and free (2) run the same live rules; free keeps the cheats.
+                const int mode = s_diplomacyMode.load();
+                const bool wantLive = mode == 1 || mode == 2;
+                const bool wantCheats = mode == 2;
+                const bool wantLastSide = s_lastSideStanding.load();
+                bool sent = false;
+                if (wantLive && (!state.liveDiplomacy || (state.liveCheats != 0) != wantCheats))
+                {
+                        GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_GX_SINGLE_PLAYER_CHEAT);
+                        msg->appendIntegerArgument(GXSinglePlayerCheat::SET_LIVE_DIPLOMACY);
+                        msg->appendIntegerArgument(mode);
+                        sent = true;
+                }
+                if (wantLastSide && !state.lastManStanding)
+                {
+                        GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_GX_SINGLE_PLAYER_CHEAT);
+                        msg->appendIntegerArgument(GXSinglePlayerCheat::SET_LAST_MAN_STANDING);
+                        msg->appendIntegerArgument(1);
+                        sent = true;
+                }
+                if (sent)
+                {
+                        s_settingsSentThisMatch = true;
+                        s_lastSettingsFrame = frame;
+                }
+        }
+
+        void respondToRequest(bool accept)
+        {
+                if (!GXSinglePlayerCheat::menuAvailable() || TheMessageStream == nullptr
+                        || GXSinglePlayerCheat::diplomacyState().requestKind == GXSinglePlayerCheat::REQUEST_NONE)
+                        return;
+                GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_GX_SINGLE_PLAYER_CHEAT);
+                msg->appendIntegerArgument(GXSinglePlayerCheat::RESPOND_REQUEST);
+                msg->appendIntegerArgument(accept ? 1 : 0);
+        }
+
+        // The pending request (live diplomacy) shown in the overlay or taken down:
+        // setDiplomacyRequest(kind, asker's name, colour, target's name, colour, amount); kind 0 = none.
+        UnsignedInt s_shownRequestSerial = 0;
+        Int s_shownRequestKind = 0;
+
+        void syncRequest()
+        {
+                const GXSinglePlayerCheat::DiplomacyState &state = GXSinglePlayerCheat::diplomacyState();
+                Int kind = state.requestKind;
+                if (TheGameLogic == nullptr || !TheGameLogic->isInGame())
+                        kind = GXSinglePlayerCheat::REQUEST_NONE;
+                if (kind == s_shownRequestKind && (kind == GXSinglePlayerCheat::REQUEST_NONE || state.requestSerial == s_shownRequestSerial))
+                        return;
+
+                JNIEnv* jni = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+                if (jni == nullptr)
+                        return;
+                jint colorFrom = 0, colorTarget = 0;
+                jstring from = nameOf(jni, kind != GXSinglePlayerCheat::REQUEST_NONE ? state.requestFrom : -1, &colorFrom);
+                jstring target = nameOf(jni, kind == GXSinglePlayerCheat::REQUEST_HELP ? state.requestTarget : -1, &colorTarget);
+                if (from != nullptr && target != nullptr)
+                {
+                        jvalue args[6];
+                        args[0].i = kind;
+                        args[1].l = from;
+                        args[2].i = colorFrom;
+                        args[3].l = target;
+                        args[4].i = colorTarget;
+                        args[5].i = state.requestAmount;
+                        if (callActivity("setDiplomacyRequest", "(ILjava/lang/String;ILjava/lang/String;II)V", args))
+                        {
+                                s_shownRequestKind = kind;
+                                s_shownRequestSerial = state.requestSerial;
+                        }
+                }
+                else
+                {
+                        jni->ExceptionClear();
+                }
+                if (from != nullptr) jni->DeleteLocalRef(from);
+                if (target != nullptr) jni->DeleteLocalRef(target);
+        }
+
         void executeCommand(int command)
         {
                 if (TheGameLogic == nullptr || TheMessageStream == nullptr ||
@@ -260,6 +586,10 @@ namespace
                 {
                         return;
                 }
+
+                // Live diplomacy is played without cheats: the cheat commands (0-10) are refused.
+                if (command >= 0 && command <= INSTANT_BUILD_ALL_COMMAND && GXSinglePlayerCheat::liveDiplomacyRunning())
+                        return;
 
                 if (command == INSTANT_BUILD_ALL_COMMAND)
                 {
@@ -274,6 +604,33 @@ namespace
                 if (command == LAST_MAN_STANDING_OFF || command == LAST_MAN_STANDING_ON)
                 {
                         setLastManStanding(command == LAST_MAN_STANDING_ON);
+                        return;
+                }
+                if (command == OFFER_ACCEPT || command == OFFER_REJECT)
+                {
+                        respondToOffer(command == OFFER_ACCEPT);
+                        return;
+                }
+                if (command == LIVE_DIPLOMACY_OFF || command == LIVE_DIPLOMACY_ON)
+                {
+                        setLiveDiplomacy(command == LIVE_DIPLOMACY_ON);
+                        return;
+                }
+                if (command == REQUEST_ACCEPT || command == REQUEST_REJECT)
+                {
+                        respondToRequest(command == REQUEST_ACCEPT);
+                        return;
+                }
+                if (command >= GIFT_BASE && command < GIFT_END)
+                {
+                        const int code = command - GIFT_BASE;
+                        sendGift(code / 2, (code % 2) == 1 ? 5000 : 1000);
+                        return;
+                }
+                if (command >= BRIBE_BASE && command < BRIBE_END)
+                {
+                        const int code = command - BRIBE_BASE;
+                        sendBribe(code / MAX_PLAYER_COUNT, code % MAX_PLAYER_COUNT);
                         return;
                 }
                 if (command >= DIPLOMACY_BASE && command < DIPLOMACY_END)
@@ -306,14 +663,46 @@ namespace
 #endif
 }
 
+#if !defined(RTS_ZEROHOUR)
+namespace
+{
+        // Mohammad Alwadi 17/12/2026 Generals (original game): its release engine has no MSG_CHEAT_*
+        // messages, so the four cheats of its floating button go through the logic-side cheat
+        // message (GXSinglePlayerCheat.h) -- replay-safe, refused in multiplayer.
+        void executeGeneralsCommand(int command)
+        {
+                if (TheMessageStream == nullptr || !GXSinglePlayerCheat::menuAvailable())
+                        return;
+
+                int cheat;
+                const WideChar *text;
+                switch (command)
+                {
+                        case 3: cheat = GXSinglePlayerCheat::TOGGLE_INSTANT_BUILD; text = L"Instant Build toggled"; break;
+                        case 4: cheat = GXSinglePlayerCheat::REVEAL_MAP; text = L"Map revealed"; break;
+                        case 5: cheat = GXSinglePlayerCheat::ADD_CASH; text = L"+$10,000"; break;
+                        case 7: cheat = GXSinglePlayerCheat::ADD_GENERAL_POINT; text = L"+1 General Point"; break;
+                        default: return;
+                }
+
+                GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_GX_SINGLE_PLAYER_CHEAT);
+                msg->appendIntegerArgument(cheat);
+                if (TheInGameUI != nullptr)
+                        TheInGameUI->messageNoFormat(UnicodeString(text));
+        }
+}
+#endif
+
 namespace AndroidCheatOverlay
 {
         void enqueueCommand(int command)
         {
                 const bool classic = command >= 0 && command <= 10;
-                const bool players = command >= 100 && command <= 102;
+                const bool players = command >= 100 && command <= 109;
                 const bool diplomacy = command >= 200 && command < 200 + 16 * 16 * 2;
-                if (!classic && !players && !diplomacy)
+                const bool gift = command >= 1000 && command < 1000 + 16 * 2;
+                const bool bribe = command >= 1100 && command < 1100 + 16 * 16;
+                if (!classic && !players && !diplomacy && !gift && !bribe)
                         return;
 
                 std::lock_guard<std::mutex> lock(s_commandMutex);
@@ -323,15 +712,31 @@ namespace AndroidCheatOverlay
         void pump()
         {
                 updateVisibility();
+                updateDeselectVisibility();
 
                 std::deque<int> commands;
                 {
                         std::lock_guard<std::mutex> lock(s_commandMutex);
                         commands.swap(s_pendingCommands);
                 }
-#if defined(RTS_ZEROHOUR)
                 for (int command : commands)
+                {
+                        if (command == DESELECT_COMMAND)
+                        {
+                                deselectAll();
+                                continue;
+                        }
+#if defined(RTS_ZEROHOUR)
                         executeCommand(command);
+#else
+                        executeGeneralsCommand(command);
+#endif
+                }
+#if defined(RTS_ZEROHOUR)
+                applyMatchSettings();
+                syncOffer();
+                syncEvents();
+                syncRequest();
 #endif
         }
 }
@@ -347,6 +752,14 @@ Java_com_generalsx_zerohour_GeneralsZHActivity_nativeCheatOverlayEnabled(
 #else
         return JNI_FALSE;
 #endif
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_generalsx_zerohour_GeneralsZHActivity_nativeSetDiplomacySettings(
+        JNIEnv*, jclass, jint mode, jboolean lastSideStanding)
+{
+        s_diplomacyMode.store(mode == 1 || mode == 2 ? (int)mode : 0);
+        s_lastSideStanding.store(lastSideStanding == JNI_TRUE);
 }
 
 extern "C" JNIEXPORT void JNICALL
